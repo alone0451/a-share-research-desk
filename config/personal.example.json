@@ -1,0 +1,16 @@
+{
+  "extends": "default",
+  "portfolio": {
+    "capital_wan": 0,
+    "cash_wan": 0,
+    "cash_mode": "auto",
+    "holdings": {},
+    "positions": {}
+  },
+  "watchlist": [],
+  "setup_completed": false,
+  "schedule": {
+    "enabled": true,
+    "times": ["09:25", "11:35", "15:35"]
+  }
+}

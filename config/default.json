@@ -1,0 +1,388 @@
+{
+  "extends": null,
+  "universe": [
+    {
+      "symbol": "sh601318",
+      "name": "中国平安",
+      "sector": "保险",
+      "role": "红利压舱石",
+      "moat": 4.5,
+      "valuation": 4.5,
+      "dividend": 5.0,
+      "risk": 3.0,
+      "tags": [
+        "金融",
+        "红利",
+        "低波"
+      ],
+      "bull": [
+        "寿险 NBV 修复",
+        "高股息",
+        "综合金融（保险/银行/资管）"
+      ],
+      "bear": [
+        "地产敞口",
+        "利率下行压制利差",
+        "NBV 增长不及预期"
+      ],
+      "invalidation": "NBV 连续两季负增长，或地产敞口恶化"
+    },
+    {
+      "symbol": "sz000651",
+      "name": "格力电器",
+      "sector": "家电",
+      "role": "现金流价值",
+      "moat": 4.0,
+      "valuation": 4.5,
+      "dividend": 5.0,
+      "risk": 3.5,
+      "tags": [
+        "家电",
+        "红利",
+        "价值"
+      ],
+      "bull": [
+        "空调龙头",
+        "高分红",
+        "账上现金充裕"
+      ],
+      "bear": [
+        "地产/空调需求",
+        "渠道改革",
+        "治理结构"
+      ],
+      "invalidation": "空调内销连续两季下滑，或分红率下调"
+    },
+    {
+      "symbol": "sh600900",
+      "name": "长江电力",
+      "sector": "公用事业",
+      "role": "类债券稳定器",
+      "moat": 5.0,
+      "valuation": 3.5,
+      "dividend": 4.5,
+      "risk": 2.0,
+      "tags": [
+        "公用事业",
+        "红利",
+        "低波"
+      ],
+      "bull": [
+        "水电现金流极稳",
+        "分红承诺明确",
+        "低波动"
+      ],
+      "bear": [
+        "来水波动",
+        "电价改革",
+        "利率上行削弱相对吸引力"
+      ],
+      "invalidation": "来水连续两年偏枯，或电价下调"
+    },
+    {
+      "symbol": "sh600276",
+      "name": "恒瑞医药",
+      "sector": "医药",
+      "role": "医药修复",
+      "moat": 4.5,
+      "valuation": 3.5,
+      "dividend": 1.5,
+      "risk": 3.5,
+      "tags": [
+        "医药",
+        "成长"
+      ],
+      "bull": [
+        "创新药龙头",
+        "集采影响出清",
+        "License-out/出海第二曲线"
+      ],
+      "bear": [
+        "集采降价",
+        "临床失败",
+        "医保谈判"
+      ],
+      "invalidation": "核心管线失败，或集采超预期"
+    },
+    {
+      "symbol": "sh688981",
+      "name": "中芯国际",
+      "sector": "半导体",
+      "role": "半导体卫星",
+      "moat": 4.0,
+      "valuation": 2.5,
+      "dividend": 0.5,
+      "risk": 5.0,
+      "tags": [
+        "半导体",
+        "科技",
+        "高波"
+      ],
+      "bull": [
+        "国产替代核心载体",
+        "制造端优于设计端",
+        "先进制程"
+      ],
+      "bear": [
+        "美国制裁/设备限制",
+        "资本开支周期",
+        "产能利用率",
+        "估值高"
+      ],
+      "invalidation": "制裁升级，或产能利用率跌破 80%"
+    },
+    {
+      "symbol": "sh600887",
+      "name": "伊利股份",
+      "sector": "乳业",
+      "role": "消费中间桥",
+      "moat": 4.5,
+      "valuation": 4.0,
+      "dividend": 3.5,
+      "risk": 3.0,
+      "tags": [
+        "消费",
+        "价值"
+      ],
+      "bull": [
+        "乳业双寡头",
+        "估值低位",
+        "原奶价格下行改善毛利"
+      ],
+      "bear": [
+        "需求疲软",
+        "竞争加剧",
+        "原奶价格波动"
+      ],
+      "invalidation": "营收连续两季负增长，或毛利率持续下滑"
+    },
+    {
+      "symbol": "sh600036",
+      "name": "招商银行",
+      "sector": "银行",
+      "role": "红利+质量",
+      "moat": 4.5,
+      "valuation": 4.5,
+      "dividend": 4.5,
+      "risk": 3.0,
+      "tags": [
+        "金融",
+        "银行",
+        "红利"
+      ],
+      "bull": [
+        "零售银行龙头",
+        "ROE 行业前列",
+        "资产质量好"
+      ],
+      "bear": [
+        "净息差收窄",
+        "零售信贷风险",
+        "地产敞口"
+      ],
+      "invalidation": "不良率连续两季上升，或净息差跌破 1.8%"
+    },
+    {
+      "symbol": "sz000538",
+      "name": "云南白药",
+      "sector": "中药/消费健康",
+      "role": "防御型消费",
+      "moat": 4.0,
+      "valuation": 3.0,
+      "dividend": 3.5,
+      "risk": 3.0,
+      "tags": [
+        "医药",
+        "消费",
+        "防御"
+      ],
+      "bull": [
+        "品牌强（牙膏/气雾剂）",
+        "现金流稳",
+        "股息不低"
+      ],
+      "bear": [
+        "成长停滞",
+        "治理历史",
+        "投资业务波动"
+      ],
+      "invalidation": "营收连续两季负增长，或主业毛利率下滑"
+    },
+    {
+      "symbol": "sz000333",
+      "name": "美的集团",
+      "sector": "家电",
+      "role": "家电龙头（与格力重叠）",
+      "moat": 4.5,
+      "valuation": 4.0,
+      "dividend": 4.0,
+      "risk": 3.0,
+      "tags": [
+        "家电",
+        "红利",
+        "价值"
+      ],
+      "bull": [
+        "多品类家电龙头",
+        "全球化",
+        "治理更优"
+      ],
+      "bear": [
+        "地产需求",
+        "与格力同行业重叠",
+        "海外关税"
+      ],
+      "invalidation": "家电内销连续两季下滑"
+    },
+    {
+      "symbol": "sh601088",
+      "name": "中国神华",
+      "sector": "煤炭",
+      "role": "高股息红利",
+      "moat": 4.5,
+      "valuation": 4.0,
+      "dividend": 5.0,
+      "risk": 3.0,
+      "tags": [
+        "煤炭",
+        "红利",
+        "周期"
+      ],
+      "bull": [
+        "煤电一体化",
+        "高股息",
+        "现金流强"
+      ],
+      "bear": [
+        "煤价下行",
+        "能源转型",
+        "红利拥挤"
+      ],
+      "invalidation": "煤价长期跌破长协价，或分红率下调"
+    },
+    {
+      "symbol": "sz300760",
+      "name": "迈瑞医疗",
+      "sector": "医疗器械",
+      "role": "器械龙头",
+      "moat": 4.5,
+      "valuation": 3.0,
+      "dividend": 2.5,
+      "risk": 3.5,
+      "tags": [
+        "医药",
+        "器械",
+        "成长"
+      ],
+      "bull": [
+        "器械龙头",
+        "海外收入占比提升",
+        "研发壁垒"
+      ],
+      "bear": [
+        "集采",
+        "海外需求",
+        "估值不低"
+      ],
+      "invalidation": "核心产品集采降价超预期"
+    },
+    {
+      "symbol": "sh601138",
+      "name": "工业富联",
+      "sector": "AI 硬件",
+      "role": "AI 服务器弹性",
+      "moat": 3.5,
+      "valuation": 3.0,
+      "dividend": 2.5,
+      "risk": 4.5,
+      "tags": [
+        "科技",
+        "AI",
+        "高波"
+      ],
+      "bull": [
+        "AI 服务器代工",
+        "超跌反弹弹性",
+        "算力资本开支"
+      ],
+      "bear": [
+        "AI capex 增速放缓",
+        "毛利率低",
+        "客户集中"
+      ],
+      "invalidation": "AI 服务器订单连续两季下滑"
+    }
+  ],
+  "portfolio": {
+    "capital_wan": 100.0,
+    "cash_wan": 10.0,
+    "holdings": {}
+  },
+  "scoring": {
+    "weights": {
+      "技术面": 0.35,
+      "基本面": 0.25,
+      "情绪/资金": 0.15,
+      "风险": 0.15
+    },
+    "thesis_weight": 0.1,
+    "compression": 0.55,
+    "thresholds": {
+      "BUY": 70,
+      "BUY_HALF": 62,
+      "HOLD": 50
+    }
+  },
+  "risk": {
+    "max_position_wan": 6.0,
+    "max_stop_pct": 0.09,
+    "high_atr": 0.05,
+    "high_atr_max_wan": 3.5,
+    "atr_rules": [
+      [
+        0.045,
+        3.5
+      ],
+      [
+        0.03,
+        4.0
+      ],
+      [
+        0.02,
+        4.5
+      ],
+      [
+        0.0,
+        5.0
+      ]
+    ],
+    "cash_buffer_pct": 0.1
+  },
+  "llm": {
+    "enabled": false,
+    "provider": "deepseek",
+    "model": "deepseek-chat",
+    "base_url": "https://api.deepseek.com/v1",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "temperature": 0.2,
+    "api_key_file": "config/llm.local.json",
+    "timeout": 60,
+    "max_calls": 40
+  },
+  "news": {
+    "enabled": true,
+    "provider": "eastmoney",
+    "limit": 8
+  },
+  "backtest": {
+    "forward_days": 20,
+    "history_days": 520
+  },
+  "memory": {
+    "enabled": true,
+    "db_path": "data/memory.db",
+    "horizon_days": 20,
+    "auto_save": true,
+    "auto_review": true
+  }
+}

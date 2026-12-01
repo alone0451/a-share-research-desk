@@ -1,0 +1,4 @@
+{
+  "extends": "default",
+  "llm": {"enabled": true, "provider": "mock"}
+}

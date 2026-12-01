@@ -1,0 +1,17 @@
+# personal / secrets
+config/llm.local.json
+config/web.json
+.env
+
+# local data and generated history
+data/
+reports/
+data/backups/
+docs/mockups/
+
+# python
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+.pytest_cache/
