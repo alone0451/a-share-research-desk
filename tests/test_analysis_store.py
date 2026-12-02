@@ -52,6 +52,19 @@ class AnalysisStoreTest(unittest.TestCase):
             finally:
                 store.REPORT_DIR = old
 
+    def test_prune_keeps_upper_bound(self):
+        with tempfile.TemporaryDirectory() as td:
+            old_dir, old_max = store.REPORT_DIR, store.MAX_REPORTS
+            store.REPORT_DIR = Path(td)
+            store.MAX_REPORTS = 3
+            try:
+                for i in range(6):
+                    store.save({"symbol": f"sh60000{i}", "name": f"测试{i}", "price": 10.0})
+                self.assertEqual(len(list(Path(td).glob("*.json"))), 3)
+                self.assertEqual(len(store.list_reports(limit=10)), 3)
+            finally:
+                store.REPORT_DIR, store.MAX_REPORTS = old_dir, old_max
+
 
 if __name__ == "__main__":
     unittest.main()

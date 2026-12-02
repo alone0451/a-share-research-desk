@@ -116,7 +116,7 @@ def _print_card(r: ResearchResult, debate: Debate) -> None:
     s, p = r.snapshot, r.proposal
     print(f"\n=== {s.name}（{s.symbol}） {STANCE_LABEL.get(r.stance, r.stance)} | 综合 {r.composite:.1f} ===")
     print(f"现价 {s.close:.2f} | 角色 {r.profile.role} | 行业 {r.profile.sector}")
-    print(f"你的目标 {r.target_wan:.1f} 万 | 工具建议 {p.position_wan:.1f} 万 | 信号强度 {r.confidence:.0%}")
+    print(f"你的目标 {r.target_wan:.1f} 万 | 工具建议 {p.position_wan:.1f} 万")
     print(f"买入区 {p.entry_low:.2f}-{p.entry_high:.2f} | 止损 {p.stop:.2f} (-{p.stop_pct*100:.1f}%)")
     print(f"止盈1 {p.tp1:.2f} | 止盈2 {p.tp2:.2f} | 盈亏比 {p.rr:.1f}")
     print(f"评分：{r.rationale}")

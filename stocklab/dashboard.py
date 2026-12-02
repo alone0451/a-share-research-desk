@@ -185,8 +185,7 @@ def build_dashboard(
             f"<h3>{_e(s.name)} {_badge(r.stance)}</h3>"
             f"<div class='meta'>{_e(s.symbol)} · {_e(r.profile.sector)}"
             + (" · 中性画像" if r.profile.source == "neutral" else "")
-            + f" · 综合 {r.composite:.1f} · "
-            f"信号强度 {r.confidence:.0%}</div>"
+            + f" · 综合 {r.composite:.1f}</div>"
             + (f"<div class='row muted'>研究结论 {_e(r.research_stance)} → PM {_e(r.stance)}</div>"
                if r.research_stance and r.research_stance != r.stance else "")
             + f"<div class='row'><span><b>现价</b> {_f(s.close)}</span>"

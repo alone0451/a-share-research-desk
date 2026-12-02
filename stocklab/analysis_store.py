@@ -24,6 +24,7 @@ LEGACY_REVIEW_DIR = ROOT / "reports" / "reviews"
 LEGACY_LATEST = ROOT / "reports" / "close_review.json"
 
 KINDS = ("market", "stock", "batch", "screen")
+MAX_REPORTS = 200
 
 
 def _safe_id(rid: str) -> str:
@@ -93,8 +94,14 @@ def _meta(data: dict) -> dict:
             "name": res.get("name"),
             "sector": res.get("sector"),
             "price": res.get("price"),
+            "change_pct": res.get("change_pct"),
+            "entry_low": res.get("entry_low"),
+            "entry_high": res.get("entry_high"),
+            "stop": res.get("stop"),
+            "position_wan": res.get("position_wan"),
             "composite": res.get("composite"),
             "stance": res.get("stance"),
+            "confidence": res.get("confidence"),
             "batch_id": data.get("batch_id"),
             "data_quality": (res.get("memo") or {}).get("data_quality", ""),
         })
@@ -112,6 +119,7 @@ def _write(data: dict) -> dict:
     (REPORT_DIR / f"{rid}.json").write_text(
         json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8"
     )
+    prune_reports()
     return _meta(data)
 
 
@@ -189,6 +197,67 @@ def save_screen(candidates: list[dict], strategy: dict | None = None,
     return _write(data)
 
 
+def prune_reports(max_reports: int | None = None) -> int:
+    """Trim the oldest reports so the cache cannot grow without bound.
+
+    Stock reports referenced by a batch are protected while that batch exists;
+    if only protected old files remain, the oldest batch is removed first so its
+    children become eligible.  This avoids leaving batch history with dead links
+    or deleting a just-saved batch.
+    """
+    cap = MAX_REPORTS if max_reports is None else max(1, min(int(max_reports), 2000))
+    items: list[tuple[dict, Path]] = []
+    for p in REPORT_DIR.glob("*.json"):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            continue
+        if data.get("id"):
+            items.append((data, p))
+    if len(items) <= cap:
+        return 0
+    items.sort(key=lambda x: (str(x[0].get("created_at") or ""), str(x[0].get("id") or "")))
+    refs: dict[str, set[str]] = {}
+    for data, _p in items:
+        if _kind(data) == "batch":
+            bid = str(data.get("id") or "")
+            for child in data.get("report_ids") or []:
+                refs.setdefault(str(child), set()).add(bid)
+    to_delete: set[str] = set()
+    while len(items) - len(to_delete) > cap:
+        protected = {
+            child for child, bids in refs.items()
+            if any(bid not in to_delete for bid in bids)
+        }
+        chosen: tuple[dict, Path] | None = None
+        for data, p in items:
+            rid = str(data.get("id") or "")
+            if not rid or rid in to_delete:
+                continue
+            if _kind(data) == "stock" and rid in protected:
+                continue
+            chosen = (data, p)
+            break
+        if chosen is None:
+            for data, p in items:
+                rid = str(data.get("id") or "")
+                if rid and rid not in to_delete and _kind(data) == "batch":
+                    chosen = (data, p)
+                    break
+        if chosen is None:
+            break
+        to_delete.add(str(chosen[0].get("id") or ""))
+    removed = 0
+    for data, p in items:
+        if str(data.get("id") or "") in to_delete:
+            try:
+                p.unlink()
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
 def list_reports(limit: int = 30, kind: str | None = None,
                  q: str | None = None) -> list[dict]:
     out = []
@@ -212,7 +281,7 @@ def list_reports(limit: int = 30, kind: str | None = None,
         except Exception:  # noqa: BLE001
             continue
     out.sort(key=lambda x: (x.get("created_at") or "", x.get("id") or ""), reverse=True)
-    return out[:max(1, min(200, int(limit)))]
+    return out[:max(1, min(500, int(limit)))]
 
 
 def latest_screen_pool() -> dict:

@@ -134,3 +134,60 @@ class PaperAccount:
         self.history.append(rec)
         self.save()
         return rec
+
+    def apply_targets(self, targets: list[str], prices: dict[str, float], date: str,
+                      cost_buy: float = 0.0008, cost_sell: float = 0.0013,
+                      max_weight: float = 0.20) -> dict:
+        """Incrementally move to target symbols, without daily full churn.
+
+        - keep positions that remain targets;
+        - sell only positions that leave the target set;
+        - buy only new targets;
+        - repeated updates on the same date are a no-op.
+        """
+        clean = [s for s in dict.fromkeys(targets) if prices.get(s)]
+        if self.history and date and date == self.last_date:
+            self.last_prices.update({s: float(p) for s, p in prices.items()})
+            self.save()
+            rec = dict(self.history[-1])
+            rec["skipped"] = True
+            return rec
+        equity = self.mark(prices)
+        for s in list(self.positions):
+            if s in clean:
+                continue
+            p = prices.get(s)
+            if not p:
+                continue
+            sh = self.positions.pop(s)
+            fee = sh * p * cost_sell
+            self.cash += sh * p - fee
+            self.transactions.append({"date": date, "side": "sell", "symbol": s,
+                                      "shares": round(sh, 2), "price": round(p, 2),
+                                      "fee": round(fee, 2)})
+        new = [s for s in clean if s not in self.positions]
+        if new and clean:
+            weight = min(1.0 / len(clean), max_weight)
+            for s in new:
+                p = prices.get(s)
+                if not p:
+                    continue
+                budget = min(equity * weight, self.cash / max(1, len(new)))
+                if budget <= 0:
+                    continue
+                sh = budget / (p * (1 + cost_buy))
+                fee = sh * p * cost_buy
+                self.cash -= sh * p + fee
+                self.positions[s] = self.positions.get(s, 0.0) + sh
+                self.transactions.append({"date": date, "side": "buy", "symbol": s,
+                                          "shares": round(sh, 2), "price": round(p, 2),
+                                          "fee": round(fee, 2)})
+        self.last_prices.update({s: float(p) for s, p in prices.items()})
+        self.last_date = date
+        value = self.mark(prices)
+        rec = {"date": date, "value": round(value / max(1.0, self.initial_cash), 6),
+               "total": round(value, 2), "cash": round(self.cash, 2),
+               "holdings": len(self.positions)}
+        self.history.append(rec)
+        self.save()
+        return rec

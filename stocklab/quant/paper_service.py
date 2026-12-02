@@ -134,8 +134,8 @@ def run_strategy_paper_update(account, strategy: dict | None = None,
                     prices[sym] = float(res["last_close"])
             except Exception:  # noqa: BLE001
                 continue
-    rec = account.rebalance(targets, prices, latest_date or account.last_date,
-                            max_weight=min(0.20, 1.0 / max(1, len(targets) or 1)))
+    rec = account.apply_targets(targets, prices, latest_date or account.last_date,
+                                max_weight=min(0.20, 1.0 / max(1, len(targets) or 1)))
     return {"record": rec, "targets": targets, "date": latest_date,
-            "strategy": st,
+            "strategy": st, "skipped": bool(rec.get("skipped")),
             "account": account.to_dict()}

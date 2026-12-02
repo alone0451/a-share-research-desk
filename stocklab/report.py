@@ -52,7 +52,7 @@ def _card(pos: int, r: ResearchResult, debate: Debate | None) -> str:
            if r.research_stance and r.research_stance != r.stance else ""),
         "",
         f"- **现价** {_f(s.close)} ｜ **角色** {r.profile.role} ｜ **行业** {r.profile.sector}",
-        f"- **你的目标仓位** {'观察' if r.target_wan <= 0 else _f(r.target_wan, 1) + ' 万'} ｜ **工具建议** {_f(p.position_wan, 1)} 万 ｜ **信号强度** {r.confidence:.0%} ｜ **组合重叠扣分** {"0" if r.overlap_penalty == 0 else f"{r.overlap_penalty:+.0f}"}",
+        f"- **你的目标仓位** {'观察' if r.target_wan <= 0 else _f(r.target_wan, 1) + ' 万'} ｜ **工具建议** {_f(p.position_wan, 1)} 万 ｜ **组合重叠扣分** {"0" if r.overlap_penalty == 0 else f"{r.overlap_penalty:+.0f}"}",
         f"- **买入区** {_f(p.entry_low)} – {_f(p.entry_high)} ｜ **止损** {_f(p.stop)}（{_pct(-p.stop_pct)}）",
         f"- **止盈1** {_f(p.tp1)} ｜ **止盈2** {_f(p.tp2)} ｜ **盈亏比** {_f(p.rr, 1)}",
         "",

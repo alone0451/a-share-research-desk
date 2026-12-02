@@ -70,6 +70,13 @@ from .close_review import (
 )
 from .market import market_overview
 from .market_service import build_live_market_review
+from .backtest_store import (
+    delete_run as delete_backtest_run,
+    get_run as get_backtest_run,
+    list_runs as list_backtest_runs,
+    save_run as save_backtest_run,
+)
+from .decision import build_decision
 from .risk import build_risk
 from .screener import sector_hint
 from .strategy_lab import (
@@ -103,6 +110,45 @@ def normalize_symbol(raw: str) -> str:
     if s.startswith(("4", "8")):
         return "bj" + s
     return s
+
+
+def _live_strategy_payload(symbol: str) -> dict:
+    """Current active strategy state for one symbol, or {} if none active."""
+    active = active_strategy()
+    if not active:
+        return {}
+    try:
+        sig = latest_signal(symbol, active["template"], active["params"],
+                            rules=active.get("rules")) or {}
+    except Exception:  # noqa: BLE001
+        sig = {}
+    return {
+        "strategy": active,
+        "in_pos": sig.get("in_pos"),
+        "latest": sig.get("latest"),
+        "entry_date": sig.get("entry_date"),
+        "entry_price": sig.get("entry_price"),
+        "last_exit_reason": sig.get("last_exit_reason"),
+    }
+
+
+def _decision_for_report(data: dict, config) -> dict | None:
+    """Attach the live one-line decision to a saved stock report."""
+    if not isinstance(data, dict) or data.get("kind") not in (None, "stock"):
+        return None
+    result = data.get("result") or {}
+    symbol = result.get("symbol") or data.get("symbol")
+    if not symbol:
+        return None
+    cfg = config
+    return build_decision(
+        result,
+        _live_strategy_payload(symbol),
+        cfg.portfolio.positions.get(symbol),
+        current_price=result.get("price"),
+        research_at=data.get("created_at"),
+        report_id=data.get("id"),
+    )
 
 
 @dataclass
@@ -489,6 +535,13 @@ class Handler(BaseHTTPRequestHandler):
                 if data is None:
                     self._json({"error": "report not found"}, 404)
                 else:
+                    if data.get("kind") == "stock":
+                        try:
+                            data["decision"] = _decision_for_report(
+                                data, load_config(self.state.config_path)
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
                     self._json({"report": data})
             elif path == "/api/market":
                 self._json(market_overview())
@@ -547,6 +600,18 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"error": str(exc)}, 502)
             elif path == "/api/strategies/templates":
                 self._json({"templates": template_public()})
+            elif path == "/api/backtests":
+                qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                limit = int(qs.get("limit", ["50"])[0] or 50)
+                strategy_id = str(qs.get("strategy_id", [""])[0] or "").strip()
+                self._json({"items": list_backtest_runs(limit=limit, strategy_id=strategy_id or None)})
+            elif path.startswith("/api/backtests/"):
+                rid = urllib.parse.unquote(path.split("/api/backtests/", 1)[1]).strip()
+                run = get_backtest_run(rid)
+                if run is None:
+                    self._json({"error": "backtest not found"}, 404)
+                else:
+                    self._json({"run": run})
             elif path == "/api/strategies":
                 self._json({"items": list_strategies(), "active": active_strategy()})
             elif path == "/api/strategies/signals":
@@ -628,6 +693,14 @@ class Handler(BaseHTTPRequestHandler):
                         "held": False, "quantity": 0, "cost": 0,
                         "strategy": None, "index": True,
                     })
+                stock_metas = {}
+                try:
+                    for meta in list_reports(200, kind="stock"):
+                        sym0 = meta.get("symbol")
+                        if sym0 and sym0 not in stock_metas:
+                            stock_metas[sym0] = meta
+                except Exception:  # noqa: BLE001
+                    stock_metas = {}
                 active = active_strategy()
                 for sym in symbols:
                     q = quotes.get(sym)
@@ -636,10 +709,27 @@ class Handler(BaseHTTPRequestHandler):
                     mf = fetch_money_flow(sym) or {}
                     pos = cfg.portfolio.positions.get(sym)
                     sig = latest_signal(sym, active["template"], active["params"], rules=active.get("rules")) if active else None
+                    strategy_payload = {}
+                    if active:
+                        strategy_payload = {
+                            "strategy": active,
+                            "in_pos": sig.get("in_pos") if sig else None,
+                            "latest": sig.get("latest") if sig else None,
+                            "entry_date": sig.get("entry_date") if sig else None,
+                            "entry_price": sig.get("entry_price") if sig else None,
+                            "last_exit_reason": sig.get("last_exit_reason") if sig else None,
+                        }
                     if sig:
                         sig = dict(sig)
                         sig["strategy_name"] = active.get("name") or ""
                         sig["strategy_id"] = active.get("id") or ""
+                    research_meta = stock_metas.get(sym)
+                    decision = build_decision(
+                        research_meta, strategy_payload, pos,
+                        current_price=q.price,
+                        research_at=(research_meta or {}).get("created_at"),
+                        report_id=(research_meta or {}).get("id"),
+                    )
                     rows.append({
                         "symbol": sym, "code": sym[2:], "name": q.name,
                         "price": q.price, "change_pct": q.change_pct, "change": q.change,
@@ -653,6 +743,7 @@ class Handler(BaseHTTPRequestHandler):
                         "quantity": pos.quantity if pos else 0,
                         "cost": pos.cost if pos else 0,
                         "strategy": sig,
+                        "decision": decision,
                     })
                 self._json({"rows": rows, "updated_at": datetime.now().isoformat(timespec="seconds")})
             elif path == "/api/paper":
@@ -747,7 +838,9 @@ class Handler(BaseHTTPRequestHandler):
                 params = data.get("params") or (saved or {}).get("params") or {}
                 days = int(data.get("days") or (saved or {}).get("days") or 700)
                 max_positions = int(data.get("max_positions") or (saved or {}).get("max_positions") or 5)
-                universe = data.get("universe", (saved or {}).get("universe", "default"))
+                raw_universe = data.get("universe", (saved or {}).get("universe", "default"))
+                universe_mode = raw_universe if isinstance(raw_universe, str) else "custom"
+                universe = raw_universe
                 if isinstance(universe, str):
                     if universe == "watchlist":
                         cfg = load_config(self.state.config_path)
@@ -768,9 +861,26 @@ class Handler(BaseHTTPRequestHandler):
                     max_positions=max_positions, offline=bool(data.get("offline", False)),
                     rules=data.get("rules") or (saved or {}).get("rules"),
                 )
-                if sid:
-                    save_backtest_summary(sid, result)
-                self._json({"ok": True, "result": result, "strategy_id": sid or None})
+                if saved:
+                    save_backtest_summary(saved["id"], result)
+                strategy_name = (saved or {}).get("name") or str(data.get("name") or "").strip() or "策略配置草稿"
+                history = None
+                try:
+                    history = save_backtest_run(
+                        result,
+                        strategy_id=(saved or {}).get("id"),
+                        strategy_name=strategy_name,
+                        universe_mode=universe_mode,
+                        universe_codes=universe,
+                    )
+                except Exception:  # noqa: BLE001
+                    history = None
+                self._json({"ok": True, "result": result, "strategy_id": sid or None,
+                            "backtest_id": (history or {}).get("id")})
+            elif path == "/api/backtests/delete":
+                rid = str(data.get("id", "") or "").strip()
+                ok = delete_backtest_run(rid)
+                self._json({"ok": ok, "id": rid}, 200 if ok else 404)
             elif path == "/api/watchlist":
                 cfg_raw = self.state.effective_config()
                 raw_sym = str(data.get("symbol", "")).strip()
@@ -953,11 +1063,17 @@ class Handler(BaseHTTPRequestHandler):
                     ]
                 enriched = enrich_analysis(sym, payload["results"][0], kline)
                 payload["results"][0]["enriched"] = enriched
+                decision = build_decision(
+                    payload["results"][0], strategy_payload,
+                    cfg.portfolio.positions.get(sym),
+                    current_price=payload["results"][0].get("price"),
+                )
                 elapsed = round(time.perf_counter() - t0, 2)
                 report = save_analysis(payload["results"][0], kline, strategy_payload, elapsed_sec=elapsed)
                 self._json({
                     "result": payload["results"][0], "kline": kline,
                     "report_id": report["id"], "report_meta": report,
+                    "decision": decision,
                     "elapsed_sec": elapsed,
                 })
             elif path == "/api/paper":

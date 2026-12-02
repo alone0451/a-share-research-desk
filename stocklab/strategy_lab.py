@@ -773,11 +773,18 @@ def latest_signal(symbol: str, template: str, params: dict | None = None,
     try:
         res = scan_symbol(sym, template, p, days=520, offline=offline, rules=rules)
         latest = res.get("latest") or {}
+        latest_payload = {
+            "type": latest.get("type"),
+            "date": latest.get("date"),
+            "price": latest.get("price"),
+            "reason": latest.get("reason"),
+        }
         out = {
             "type": latest.get("type"),
             "date": latest.get("date"),
             "price": latest.get("price"),
             "reason": latest.get("reason"),
+            "latest": latest_payload,
             "in_pos": res.get("in_pos"),
             "entry_date": res.get("entry_date"),
             "entry_price": res.get("entry_price"),

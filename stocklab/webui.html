@@ -149,7 +149,7 @@ tr:last-child td{border-bottom:none}tbody tr:hover td{background:#fafafa}
 .pick-none{border:1px dashed var(--line);border-radius:12px;padding:14px;background:#fafafa}
 .team{margin-top:10px;border:1px solid var(--line);border-radius:10px;padding:10px;background:#fafcff}
 .team summary{cursor:pointer;color:var(--navy);font-weight:600;font-size:13px}
-.team-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;font-size:12.5px;line-height:1.55}
+.team-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;font-size:13px;line-height:1.68}
 .team-grid b{color:var(--navy)}
 .verdict{background:#f1f5f9;border-left:3px solid var(--navy);padding:8px 10px;border-radius:6px;margin:8px 0;font-size:12.5px;line-height:1.6}
 .chart svg{width:100%;height:auto;background:#fff;border:1px solid var(--line);border-radius:10px}
@@ -295,6 +295,8 @@ button.primary,button.ghost{border-radius:10px}
 .report-kpi{border:1px solid var(--line);border-radius:10px;padding:8px}
 .report-kpi .k{font-size:10px;color:#98a2b3}
 .report-kpi .v{font-weight:800;margin-top:2px}
+.report-team .team-note{font-size:13px;line-height:1.75;color:#475467;margin-top:8px}
+.report-team .team-note b{color:var(--ink)}
 .report-step{display:flex;gap:7px;align-items:center;font-size:11px;padding:4px 0;border-bottom:1px solid #f2f4f7}
 .report-step i{width:16px;height:16px;border-radius:50%;background:#ecfdf3;color:#067647;display:grid;place-items:center;font-style:normal;font-size:10px}
 .report-step.skip i{background:#fff4ed;color:#b54708}
@@ -346,6 +348,31 @@ button.primary,button.ghost{border-radius:10px}
 .watch-decision{display:grid;grid-template-columns:repeat(2,1fr);gap:7px;margin-top:8px}
 .watch-decision .kv{background:#f9fafb;border:1px solid #f2f4f7;border-radius:10px;padding:7px 9px}
 .watch-decision .k{font-size:10px;color:#98a2b3}.watch-decision .v{font-size:12px;font-weight:700;margin-top:1px}
+.watch-action{grid-column:1/-1;display:flex;flex-direction:column;gap:4px;padding:7px 9px;border:1px solid #e4e7ec;border-radius:10px;background:#fcfdff}
+.watch-action-main{display:flex;align-items:center;gap:6px}
+.watch-action .decision-reason{font-size:11px;line-height:1.5;color:#475467}
+.decision-badge{display:inline-flex;align-items:center;gap:3px;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:700;white-space:nowrap;cursor:help;border:1px solid transparent}
+.watch-action .decision-badge{font-size:13px;padding:4px 10px;border-radius:9px}
+.d-buy{background:#fef3f2;color:#b42318;border-color:#fecdca}
+.d-hold{background:#ecfdf3;color:#067647;border-color:#abefc6}
+.d-reduce{background:#fffaeb;color:#b54708;border-color:#fedf89}
+.d-wait{background:#f2f4f7;color:#475467;border-color:#e4e7ec}
+.d-watch{background:#f8fafc;color:#344054;border-color:#e4e7ec}
+.d-avoid{background:#fef3f2;color:#b42318;border-color:#fecdca}
+.d-pending{background:#f8fafc;color:#98a2b3;border-color:#eaecf0}
+.decision-warn{display:inline-flex;align-items:center;justify-content:center;width:13px;height:13px;border-radius:50%;background:#f79009;color:#fff;font-size:9px;font-weight:800;cursor:help}
+.decision-card{border:1px solid #e4e7ec;border-left:4px solid #98a2b3;border-radius:12px;padding:11px 14px;margin:0 0 10px;background:#fcfdff}
+.decision-card.d-buy-card{border-left-color:#d92d20;background:#fffbfa}
+.decision-card.d-hold-card{border-left-color:#079455;background:#f6fef9}
+.decision-card.d-reduce-card{border-left-color:#dc6803;background:#fffcf5}
+.decision-card.d-wait-card{border-left-color:#98a2b3}
+.decision-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.decision-label{font-size:10px;color:#98a2b3;letter-spacing:.04em}
+.decision-action{font-size:18px;font-weight:800;color:#101828;line-height:1.2}
+.decision-owner{font-size:10px;color:#667085;background:#f2f4f7;border-radius:999px;padding:2px 7px}
+.decision-card .decision-reason{font-size:12px;line-height:1.6;color:#344054;margin-top:5px}
+.decision-context{font-size:11px;line-height:1.6;color:#667085;margin-top:4px}
+.decision-conflict{font-size:11px;line-height:1.6;color:#b54708;background:#fffaeb;border:1px solid #fedf89;border-radius:8px;padding:5px 8px;margin-top:6px}
 .watch-signals{margin-top:8px;font-size:11px;line-height:1.7}
 @media(max-width:1100px){.grid3{grid-template-columns:1fr}.danger-panel{border-color:#fecdca;background:#fffbfa}
 .danger-btn{border:1px solid #d92d20;background:#d92d20;color:#fff;border-radius:10px;padding:7px 12px;font-size:12px;cursor:pointer}
@@ -470,6 +497,17 @@ button.primary,button.ghost{border-radius:10px}
 .strategy-tabs{display:flex;gap:6px;margin:0 0 12px;flex-wrap:wrap}
 .strategy-tabs button{border:1px solid var(--line);background:#fff;color:#4a5b72;border-radius:999px;padding:7px 15px;font-size:13px;cursor:pointer}
 .strategy-tabs button.active{background:#1c3c78;border-color:#1c3c78;color:#fff}
+.bt-hist-row{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.bt-hist-row:last-child{border-bottom:none}
+.bt-hist-row .bt-main{min-width:220px;flex:1}
+.bt-hist-row .bt-main b{color:var(--navy)}
+.bt-hist-row .bt-meta{font-size:11px;color:var(--muted);margin-top:2px}
+.bt-hist-row .bt-kpi{font-size:11px;color:#475467;min-width:76px}
+.bt-hist-row .bt-kpi b{display:block;color:var(--ink);font-size:12px;margin-top:1px}
+.bt-hist-row .rowbtns{margin-left:auto}
+.bt-compare{margin-top:12px;border-top:1px solid var(--line);padding-top:10px;overflow:auto}
+.bt-compare table{font-size:11.5px;min-width:520px}
+.bt-compare th,.bt-compare td{white-space:nowrap}
 .nav-back{padding:5px 10px;font-size:12px;margin-right:2px}
 .strategy-view{display:none}
 .strategy-view.active{display:block}
@@ -655,9 +693,9 @@ button.primary,button.ghost{border-radius:10px}
         <div class="board-wrap">
           <table class="board-table watch-table">
             <thead><tr>
-              <th style="width:26px"><input type="checkbox" id="boardAll" onchange="toggleBoardAll(this.checked)"></th><th>代码</th><th>名称</th><th>持仓</th><th>最新</th><th>涨幅</th><th>量比</th><th title="当前启用策略的结果：持仓/空仓；未启用策略显示 —">策略</th><th>操作</th>
+              <th style="width:26px"><input type="checkbox" id="boardAll" onchange="toggleBoardAll(this.checked)"></th><th>代码</th><th>名称</th><th>持仓</th><th>最新</th><th>涨幅</th><th title="资金/风险约束 + 当前策略 + 研究结论合成；悬停查看理由">当前动作</th><th>操作</th>
             </tr></thead>
-            <tbody id="boardBody"><tr><td colspan="9" class="muted">点上方“＋自选”添加代码；右侧默认是上证指数。</td></tr></tbody>
+            <tbody id="boardBody"><tr><td colspan="8" class="muted">点上方“＋自选”添加代码；右侧默认是上证指数。</td></tr></tbody>
           </table>
         </div>
         <div id="batchResults" class="batch-results"></div>
@@ -880,6 +918,17 @@ button.primary,button.ghost{border-radius:10px}
       <h3 class="ptitle">回测结果</h3>
       <div id="strategyResult" class="muted">还没有回测。选策略后点“开始回测”。</div>
     </div>
+    <div class="panel">
+      <div class="toolbar">
+        <h3 class="ptitle" style="margin:0">历史回测</h3>
+        <span class="muted" style="font-size:11px" id="backtestHistoryCount">最近 50 次，自动保存</span>
+        <button class="ghost" onclick="loadBacktestHistory()">刷新</button>
+        <button class="ghost" onclick="renderBacktestCompare()">对比选中</button>
+      </div>
+      <div class="muted" style="margin:6px 0 8px">每次回测都会保存完整结果，可回看当时的净值、交易和参数；勾选 2–3 条可对比。</div>
+      <div id="backtestHistory" class="muted">加载中…</div>
+      <div id="backtestCompare"></div>
+    </div>
     </div>
 
     <div class="strategy-view" data-sview="select">
@@ -1001,11 +1050,11 @@ button.primary,button.ghost{border-radius:10px}
         <span>→</span>
         <button class="setup-step" onclick="scrollSettings('settings-data')"><b>3</b> 数据与模型</button>
       </div>
-      <div class="muted" style="margin-top:6px">配置顺序建议：先填账户/风险 → 再填持仓 → 最后配 LLM；自选直接在看盘页加。</div>
+      <div class="muted" style="margin-top:6px">配置顺序建议：先填资金/风险 → 再填持仓 → 最后配 LLM；自选直接在看盘页加。</div>
       <div class="rowbtns"><button class="ghost" onclick="openSetupWizard()">重新打开配置向导</button></div>
     </div>
     <div class="panel" id="settings-risk">
-      <h3 class="ptitle">账户与风控 <span class="info" tabindex="0" data-tip="这里只影响资金和风险约束：总资金、单票上限、风险偏好。它不会自动选股，也不会自动下单；选股和买卖建议仍在看盘/分析里生成。">?</span></h3>
+      <h3 class="ptitle">资金与风险约束 <span class="info" tabindex="0" data-tip="这里只设定资金和风险边界：总资金、单票上限、风险偏好。它不选股、不下单；看盘的“当前动作”会先受这些约束，再看策略和研究的结论。">?</span></h3>
       <div class="formrow">
         <label>风险偏好
           <select id="riskProfile">
@@ -1016,12 +1065,12 @@ button.primary,button.ghost{border-radius:10px}
         </label>
         <label>单只最大仓位(万) <input type="number" id="maxPosition" step="0.5" min="0" style="width:80px"></label>
         <label>总资金(万) <input type="number" id="capital" step="1" min="0" style="width:80px"></label>
-        <button class="primary" onclick="saveSimpleSettings(false)">保存账户与风控</button>
+        <button class="primary" onclick="saveSimpleSettings(false)">保存资金与风险约束</button>
         <button class="ghost" onclick="saveSimpleSettings(true)">保存并去看盘</button>
         <span id="simpleMsg" class="msg"></span>
       </div>
       <div class="muted" style="margin-top:8px">
-        这些设置只影响资金和风险约束，不会自动选股；选股在“分析/看盘”里进行。风险偏好会同时改变选股门槛、评分阈值、单只仓位上限和止损上限；权重一般不用调。<br>
+        这些设置只影响资金和风险边界，不会自动选股；选股在“策略选股/看盘”里进行。风险偏好会同时改变选股门槛、评分阈值、单只仓位上限和止损上限；权重一般不用调。看盘的当前动作按“资金/风险 → 当前策略 → 研究结论”三层合成。<br>
         总资金 = 股票账户总资产（持仓市值 + 可用现金）；可用现金自动 = 总资金 − 持仓市值。
         请把股票账户里的<b>全部持仓</b>填进“设置 → 编辑持仓”；私募/理财/房产不算。现金自动 = 总资金 − 持仓市值，不用手填。
       </div>
@@ -1162,7 +1211,7 @@ button.primary,button.ghost{border-radius:10px}
       <div><h2>配置你的研究台</h2><div class="muted">配置不完整时，现金/仓位/自选建议会失真。完成这三步再开始。</div></div>
     </div>
     <div class="wizard-steps">
-      <span class="wizard-step-dot active" data-wstep="1">1 账户与风控</span>
+      <span class="wizard-step-dot active" data-wstep="1">1 资金与风险约束</span>
       <span>→</span>
       <span class="wizard-step-dot" data-wstep="2">2 持仓</span>
       <span>→</span>
@@ -1253,7 +1302,7 @@ button.primary,button.ghost{border-radius:10px}
 </div>
 
 <script>
-const S = {config:null, result:null, memory:null, job:null, pollTimer:null, boardTimer:null, boardAuto:true, strategyTemplates:[], strategyItems:[], activeStrategy:null, lastStrategyResult:null, lastStrategyInput:null, currentStrategyId:null, boardRows:[], boardSelected:new Set(), selectedSymbol:null, watchPeriod:"day", screenData:null, screenStrategy:{}, screenStrategyKey:"", setupStep:1, setupShown:false, reviewItems:[], reviewSelected:0, marketAt:0, askMessages:[], lastReport:null, names:{}, navStack:[], currentTab:null, strategyView:"config", backtestScreenPool:{}, backtestPool:{codes:[],is_custom:false}};
+const S = {config:null, result:null, memory:null, job:null, pollTimer:null, boardTimer:null, boardAuto:true, strategyTemplates:[], strategyItems:[], activeStrategy:null, lastStrategyResult:null, lastStrategyInput:null, currentStrategyId:null, boardRows:[], boardSelected:new Set(), selectedSymbol:null, watchPeriod:"day", screenData:null, screenStrategy:{}, screenStrategyKey:"", setupStep:1, setupShown:false, reviewItems:[], reviewSelected:0, marketAt:0, askMessages:[], lastReport:null, names:{}, navStack:[], currentTab:null, strategyView:"config", backtestScreenPool:{}, backtestPool:{codes:[],is_custom:false}, backtestHistory:[], backtestCompare:new Set()};
 const STANCE = {BUY:"买入/加仓",BUY_HALF:"半仓/等回踩",HOLD:"持有/观察",AVOID:"回避/减仓"};
 const BADGE = {BUY:"buy",BUY_HALF:"half",HOLD:"hold",AVOID:"avoid"};
 
@@ -1309,7 +1358,7 @@ const PAGE_META={
   analyze:["个股分析","研究 · 团队 · 风控 · 证据"],
   strategy:["策略","策略配置 · 策略选股 · 回测"],
   paper:["模拟","策略前瞻验证 · 只模拟 · 不自动下单"],
-  settings:["设置","账户 / 持仓 / 模型 / 数据"],
+  settings:["设置","资金与风险 / 持仓 / 模型 / 数据"],
   screen:["策略选股","按策略/风格筛全市场；候选可加入回测池"],
   results:["研究详情","完整研究卡与团队分析"],
   positions:["编辑持仓","数量 / 成本 / CSV 导入"],
@@ -1765,6 +1814,24 @@ function strategyTag(s){
   return `<span class="${cls}" title="${esc(tip)}">${esc(state)}</span>`;
 }
 
+function decisionTitle(d){
+  if(!d) return "";
+  const st=d.strategy||{}, rs=d.research||{};
+  const parts=[];
+  if(d.owner) parts.push(`执行：${d.owner}`);
+  if(d.reason) parts.push(d.reason);
+  parts.push(st.active ? `策略：${st.name||""} · ${st.state||"—"}` : "当前未启用策略");
+  if(rs.stance) parts.push(`研究：${rs.label||rs.stance}${rs.composite!=null?` ${f(rs.composite,1)}`:""}`);
+  if(d.conflict_note) parts.push(`分歧：${d.conflict_note}`);
+  return parts.join(" · ");
+}
+
+function decisionTag(d){
+  if(!d || !d.action) return `<span class="muted">—</span>`;
+  const warn=d.conflict?`<span class="decision-warn" title="${esc(d.conflict_note||"策略与研究/账户不一致")}">!</span>`:"";
+  return `<span class="decision-badge d-${esc(d.tone||"pending")}" title="${esc(decisionTitle(d))}">${esc(d.action)}${warn}</span>`;
+}
+
 function boardRowHtml(r){
   const held=r.held?` <span class="tag">持仓</span>`:"";
   const bg=S.selectedSymbol===r.symbol?' style="background:#eef4ff"':"";
@@ -1778,14 +1845,13 @@ function boardRowHtml(r){
     <td>${r.held?f(r.quantity,0)+"股":"—"}</td>
     <td class="${boardCls(r.change)}"><b>${f(r.price)}</b></td>
     <td class="${boardCls(r.change_pct)}">${f(r.change_pct,2)}%</td>
-    <td>${f(r.volume_ratio,2)}</td>
-    <td>${r.index?'<span class="muted">—</span>':strategyTag(r.strategy)}</td>
+    <td>${r.index?'<span class="muted">—</span>':decisionTag(r.decision)}</td>
     <td>${action}</td>
   </tr>`;
 }
 
 function updateBoardRow(tr, r){
-  if(!tr || tr.children.length<9) return;
+  if(!tr || tr.children.length<8) return;
   const c=tr.children;
   const held=r.held?` <span class="tag">持仓</span>`:"";
   c[2].innerHTML=`<b>${esc(r.name)}</b>${held}`;
@@ -1794,8 +1860,8 @@ function updateBoardRow(tr, r){
   c[4].innerHTML=`<b>${f(r.price)}</b>`;
   c[5].className=boardCls(r.change_pct);
   c[5].textContent=f(r.change_pct,2)+"%";
-  c[6].textContent=f(r.volume_ratio,2);
-  c[7].innerHTML=r.index?'<span class="muted">—</span>':strategyTag(r.strategy);
+  c[6].innerHTML=r.index?'<span class="muted">—</span>':decisionTag(r.decision);
+  if(r.symbol===S.selectedSymbol) S.selectedDecision=r.decision||null;
   const cb=c[0]?.querySelector("input[type=checkbox]");
   if(cb) cb.checked=S.boardSelected.has(r.symbol);
   tr.style.background=S.selectedSymbol===r.symbol?"#eef4ff":"";
@@ -1806,7 +1872,7 @@ function renderBoard(rows){
   const body=document.getElementById("boardBody");
   if(!rows.length){
     body.dataset.sig="";
-    body.innerHTML=`<tr><td colspan="9" class="muted">点上方“＋自选”添加代码；右侧默认是上证指数。</td></tr>`;
+    body.innerHTML=`<tr><td colspan="8" class="muted">点上方“＋自选”添加代码；右侧默认是上证指数。</td></tr>`;
     return;
   }
   const sig=rows.map(r=>r.symbol).join(",");
@@ -2076,6 +2142,7 @@ function selectWatch(sym){
   const row=S.boardRows.find(r=>r.symbol===sym);
   const rowEl=Array.from(document.querySelectorAll("#boardBody tr")).find(tr=>tr.getAttribute("onclick")?.includes(`'${sym}'`));
   if(rowEl) rowEl.style.background="#eef4ff";
+  S.selectedDecision=row?row.decision:null;
   if(row) renderWatchHeader(row);
   loadWatchChart();
 }
@@ -2129,7 +2196,9 @@ function renderWatchDecision(q, sig, period){
   const latest=(sig&&sig.latest)||null;
   const info=strategyInfo(sig||{});
   const isIndex=!!(sig&&sig.index);
-  d.innerHTML=`
+  const dec=isIndex?null:(S.selectedDecision||null);
+  const actionHtml=dec?`<div class="watch-action"><div class="watch-action-main"><span class="decision-badge d-${esc(dec.tone||"pending")}">${esc(dec.action)}</span><span class="decision-owner">${esc(dec.owner||"")}</span></div><div class="decision-reason">${esc(dec.reason||"")}</div></div>`:"";
+  d.innerHTML=actionHtml+`
     <div class="kv"><div class="k">最新 / 涨跌</div><div class="v ${boardCls(q.change)}">${f(q.price)} / ${f(q.change_pct,2)}%</div></div>
     <div class="kv"><div class="k">开盘 / 昨收</div><div class="v">${f(q.open)} / ${f(q.prev_close)}</div></div>
     <div class="kv"><div class="k">最高 / 最低</div><div class="v">${f(q.high)} / ${f(q.low)}</div></div>
@@ -2586,7 +2655,7 @@ async function loadReportHistory(){
   const kind=S.historyKind||"all";
   box.innerHTML=`<div class="muted">加载中…</div>`;
   try{
-    const d=await api(`/api/reports?kind=${encodeURIComponent(kind)}&q=${encodeURIComponent(q)}&limit=100`);
+    const d=await api(`/api/reports?kind=${encodeURIComponent(kind)}&q=${encodeURIComponent(q)}&limit=200`);
     const items=d.items||[];
     box.innerHTML=items.map(x=>{
       const title=x.kind==="market"?"大盘分析":(x.name||x.title||x.symbol||"报告");
@@ -2663,8 +2732,29 @@ async function openSavedAnalysis(id){
   }
 }
 
+function decisionCardHtml(dec, heldText){
+  if(!dec) return "";
+  const st=dec.strategy||{}, rs=dec.research||{};
+  const cls=`d-${dec.tone||"pending"}-card`;
+  const context=[
+    st.active?`策略：${esc(st.name||"")} · ${esc(st.state||"—")}`:"当前未启用策略",
+    rs.stance?`研究：${esc(rs.label||rs.stance)}${rs.composite!=null?`（综合 ${f(rs.composite,1)}）`:""}`:""
+  ].filter(Boolean).join(" · ");
+  return `<div class="decision-card ${esc(cls)}">
+    <div class="decision-head">
+      <span class="decision-label">当前动作</span>
+      <span class="decision-action">${esc(dec.action||"—")}</span>
+      <span class="decision-owner">${esc(dec.owner||"—")}</span>
+    </div>
+    <div class="decision-reason">${esc(dec.reason||"")}</div>
+    <div class="decision-context">${context}${heldText?` · ${esc(heldText)}`:""}</div>
+    ${dec.conflict_note?`<div class="decision-conflict">分歧提示：${esc(dec.conflict_note)}</div>`:""}
+  </div>`;
+}
+
 function analysisReportHtml(d){
   const r=d.result||{}, kline=d.kline||[], sd=d.strategy||{};
+  const dec=d.decision||null;
   const st=sd.strategy||{}, sigs=sd.signals||[], latest=sd.latest||null;
   const sInfo=strategyInfo(sd);
   const memo=r.memo||{}, rd=r.risk_decision||{}, dv=r.debate_verdict||{};
@@ -2725,13 +2815,13 @@ function analysisReportHtml(d){
       <div>
         <div class="report-name">${esc(r.name||"")} <span class="muted" style="font-size:12px">${esc(r.code||"")}</span></div>
         <div class="muted">${esc(r.sector||"")}${en.market_phase?` · ${esc(en.market_phase)}`:""} · ${esc(generated)}${esc(elapsed)} · 报告 ${esc(rid)}</div>
-        <div class="report-tags">${badge(r.stance)} <span class="tag">综合分 ${f(r.composite,1)}</span> <span class="tag" title="信号强度=|综合分-50|÷40+10%，只表示方向强弱，不是上涨概率">信号强度 ${r.confidence==null?"—":Math.round(r.confidence*100)+"%"}</span> ${pos?`<span class="tag">持仓 ${f(pos.quantity,0)} 股</span>`:""}</div>
+        <div class="report-tags">${badge(r.stance)} <span class="tag">综合分 ${f(r.composite,1)}</span> ${pos?`<span class="tag">持仓 ${f(pos.quantity,0)} 股</span>`:""}</div>
       </div>
       <div style="text-align:right">
         <div class="report-price ${boardCls(r.change_pct)}">${f(r.price)} <span style="font-size:13px">${f(r.change_pct,2)}%</span></div>
       </div>
     </div>
-    <div class="plain-banner">${esc(actionPlain)}<div class="muted" style="margin-top:4px">${esc(heldText)}</div></div>
+    ${dec?decisionCardHtml(dec,heldText):`<div class="plain-banner">${esc(actionPlain)}<div class="muted" style="margin-top:4px">${esc(heldText)}</div></div>`}
     ${memo.source!=="llm"?`<div class="llm-note">本次按规则分析，没有调用 LLM。<button class="ghost" onclick="goLLMKey()">配置 Key 后用 AI</button></div>`:""}
     <div class="rowbtns">
       <button class="ghost" onclick="openAnalyze('${esc(r.symbol||"")}')">重新分析</button>
@@ -2742,11 +2832,12 @@ function analysisReportHtml(d){
   <div class="report-layout">
     <div>
       <div class="panel">
-        <h3 class="ptitle">先看结论</h3>
-        <p style="font-size:14px;line-height:1.8;margin:0 0 6px">${esc(r.name||"这只票")}目前走势${esc(trendText)}，综合分 ${f(r.composite,1)}，信号强度约 ${r.confidence==null?"—":Math.round(r.confidence*100)+"%" }（不是上涨概率）。</p>
+        <h3 class="ptitle">研究结论</h3>
+        <div class="muted" style="font-size:11px;margin:0 0 6px">这是研究结论，不是执行指令；当前动作看上方。</div>
+        <p style="font-size:14px;line-height:1.8;margin:0 0 6px">${esc(r.name||"这只票")}目前走势${esc(trendText)}，综合分 ${f(r.composite,1)}。</p>
         <p style="font-size:12px;line-height:1.8;margin:0 0 8px" class="muted">${firstBull?`支持理由：${esc(firstBull)}`:""} ${firstBear?` 需要留意：${esc(firstBear)}`:""}</p>
         <div class="report-kpis">
-          <div class="report-kpi"><div class="k">结论</div><div class="v">${esc(stanceText)}</div></div>
+          <div class="report-kpi"><div class="k">研究结论</div><div class="v">${esc(stanceText)}</div></div>
           <div class="report-kpi"><div class="k">走势</div><div class="v">${esc(trendText)}</div></div>
           <div class="report-kpi"><div class="k">分析方式</div><div class="v">${esc(modelText)}</div></div>
           <div class="report-kpi"><div class="k">用了哪些数据</div><div class="v">${esc(dataText)}</div></div>
@@ -2769,7 +2860,8 @@ function analysisReportHtml(d){
       </div>
 
       <div class="panel">
-        <h3 class="ptitle">操作计划</h3>
+        <h3 class="ptitle">研究参考价位</h3>
+        <div class="muted" style="font-size:11px;margin:0 0 6px">这些是研究给出的参考区间和止损，不是执行指令；执行看上方“当前动作”。</div>
         <div class="report-kpis">
           <div class="report-kpi"><div class="k">可以考虑买的价格</div><div class="v">${f(r.entry_low)}–${f(r.entry_high)}</div></div>
           <div class="report-kpi"><div class="k">跌到这里先退出</div><div class="v">${f(r.stop)}</div></div>
@@ -2830,11 +2922,11 @@ function analysisReportHtml(d){
         <div class="muted" style="margin-top:6px">按本次证据判定：✅ 通过 · ⚠️ 需留意 · ❌ 不通过 · — 数据不足。</div>
       </div>
 
-      <div class="panel">
+      <div class="panel report-team">
         <h3 class="ptitle">研究团队</h3>
         <div class="report-kpis">${analysts||'<div class="muted">暂无团队评分</div>'}</div>
-        ${dv.summary?`<div style="margin-top:10px"><b>辩论结论：</b>${esc(dv.winner_label||"")} · ${esc(dv.summary)}</div>`:""}
-        ${rd.pm_note?`<div style="margin-top:6px"><b>风控/PM：</b>${esc(rd.pm_note)}</div>`:""}
+        ${dv.summary?`<div class="team-note"><b>辩论结论：</b>${esc(dv.winner_label||"")} · ${esc(dv.summary)}</div>`:""}
+        ${rd.pm_note?`<div class="team-note"><b>风控/PM：</b>${esc(rd.pm_note)}</div>`:""}
       </div>
 
       <div class="panel">
@@ -2897,7 +2989,7 @@ function reportMarkdown(){
     `- 时间：${d.created_at||d.generated_at||""}`,
     `- 现价：${r.price}（${r.change_pct==null?"—":f(r.change_pct,2)+"%" }）`,
     `- 结论：${r.stance}，综合 ${r.composite}`,
-    `- 趋势：${r.trend||"—"}，信号强度：${r.confidence==null?"—":Math.round(r.confidence*100)+"%"}`,
+    `- 趋势：${r.trend||"—"}`,
     "",
     "## 核心结论",
     (r.memo||{}).summary||r.rationale||"",
@@ -3369,7 +3461,7 @@ async function applyPendingPaperStrategy(){
     renderPaper(d.account);
     renderPaperStrategy(d.account);
     renderPaperPending();
-    if(msg){ msg.textContent=`已按 ${d.date||"—"} 收盘价更新，目标 ${(d.targets||[]).length} 只`; msg.className="msg ok"; }
+    if(msg){ msg.textContent=d.skipped?`${d.date||"—"} 已经按收盘价更新过，今天不用重复操作`:`已按 ${d.date||"—"} 收盘价更新，目标 ${(d.targets||[]).length} 只`; msg.className="msg ok"; }
   }catch(e){
     if(msg){ msg.textContent="更新失败："+e.message; msg.className="msg err"; }
   }
@@ -3386,7 +3478,7 @@ async function runPaperUpdate(){
     renderPaper(d.account);
     renderPaperStrategy(d.account);
     renderPaperPending();
-    if(msg){ msg.textContent=`已按 ${d.date||"—"} 收盘价更新，目标 ${(d.targets||[]).length} 只`; msg.className="msg ok"; }
+    if(msg){ msg.textContent=d.skipped?`${d.date||"—"} 已经按收盘价更新过，今天不用重复操作`:`已按 ${d.date||"—"} 收盘价更新，目标 ${(d.targets||[]).length} 只`; msg.className="msg ok"; }
   }catch(e){
     if(msg){ msg.textContent="更新失败："+e.message; msg.className="msg err"; }
   }
@@ -3493,7 +3585,7 @@ function switchStrategyView(view){
   S.strategyView=view||"config";
   document.querySelectorAll("#tab-strategy .strategy-view").forEach(box=>box.classList.toggle("active",box.dataset.sview===S.strategyView));
   document.querySelectorAll("#tab-strategy .strategy-tabs button").forEach(b=>b.classList.toggle("active",b.dataset.sview===S.strategyView));
-  if(S.strategyView==="backtest"){ fillBacktestStrategyOptions(); loadBacktestPoolInfo(); }
+  if(S.strategyView==="backtest"){ fillBacktestStrategyOptions(); loadBacktestPoolInfo(); loadBacktestHistory(); }
   if(S.strategyView==="select"){ renderActiveStrategyCard(); renderSelectionMode(); renderStyleHint(); }
 }
 
@@ -3915,6 +4007,7 @@ async function backtestStrategy(){
     const r=d.result||{}, st=r.trade_stats||{};
     document.getElementById("strategyProgress").textContent=
       `回测完成：${r.universe_size||0} 只票，${r.signals_count||0} 个信号，${st.trades||0} 笔已平仓。`;
+    await loadBacktestHistory();
   }catch(e){
     document.getElementById("strategyProgress").textContent="回测失败："+e.message;
   }finally{
@@ -3955,6 +4048,126 @@ function renderStrategyResult(r){
       ${trades.map(t=>`<tr><td>${esc(stockLabel(t.symbol))}</td><td>${esc(t.entry_date)} @${f(t.entry_price)}</td><td>${esc(t.exit_date)} @${f(t.exit_price)}</td><td class="${Number(t.pnl)>=0?"up":"down"}">${pct(t.return_pct)}</td><td>${t.hold_days}天</td></tr>`).join("")}
       </tbody></table></details>`:""}
     <details style="margin-top:10px"><summary>回测边界</summary><ul>${(r.limitations||[]).map(x=>`<li>${esc(x)}</li>`).join("")}</ul></details>`;
+}
+
+function fmtHistAt(s){
+  return String(s||"").replace("T"," ").slice(0,16);
+}
+
+async function loadBacktestHistory(){
+  const box=document.getElementById("backtestHistory");
+  if(!box) return;
+  try{
+    const d=await api("/api/backtests?limit=50");
+    S.backtestHistory=d.items||[];
+    const valid=new Set(S.backtestHistory.map(x=>x.id));
+    [...S.backtestCompare].forEach(id=>{ if(!valid.has(id)) S.backtestCompare.delete(id); });
+    renderBacktestHistory();
+    renderBacktestCompare();
+  }catch(e){
+    box.className="muted";
+    box.textContent="历史回测加载失败："+e.message;
+  }
+}
+
+function renderBacktestHistory(){
+  const box=document.getElementById("backtestHistory");
+  const count=document.getElementById("backtestHistoryCount");
+  if(!box) return;
+  if(count) count.textContent=`最近 ${S.backtestHistory.length} 次 · 自动保存（最多 50 条）`;
+  if(!S.backtestHistory.length){
+    box.className="muted";
+    box.textContent="还没有历史回测。跑一次后会自动保存。";
+    return;
+  }
+  box.className="";
+  box.innerHTML=S.backtestHistory.map(r=>{
+    const m=r.metrics||{}, st=r.trade_stats||{};
+    const checked=S.backtestCompare.has(r.id)?"checked":"";
+    return `<div class="bt-hist-row">
+      <input type="checkbox" title="勾选后对比" ${checked} onchange="toggleBacktestCompare('${esc(r.id)}',this.checked)">
+      <div class="bt-main"><b>${esc(r.strategy_name||"策略")}</b>
+        <div class="bt-meta">${esc(fmtHistAt(r.created_at))} · ${esc(r.template_name||r.template||"")} · 股票池 ${r.universe_size||0} 只 · ${r.days||0} 日 · 最多 ${r.max_positions||0} 只</div>
+      </div>
+      <span class="tag">${esc(r.verdict||"未判断")}</span>
+      <div class="bt-kpi">年化<b>${pct(m.cagr)}</b></div>
+      <div class="bt-kpi">最大回撤<b>${pct(m.max_drawdown)}</b></div>
+      <div class="bt-kpi">超额<b>${pct(m.excess_cagr)}</b></div>
+      <div class="bt-kpi">交易<b>${st.trades==null?"—":st.trades} 笔</b></div>
+      <div class="rowbtns">
+        <button class="ghost" onclick="openBacktestRun('${esc(r.id)}')">查看</button>
+        <button class="ghost" onclick="deleteBacktestRun('${esc(r.id)}')">删除</button>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+function toggleBacktestCompare(id, checked){
+  if(checked){
+    if(S.backtestCompare.size>=3){ toast("最多对比 3 条回测"); renderBacktestHistory(); return; }
+    S.backtestCompare.add(id);
+  }else{
+    S.backtestCompare.delete(id);
+  }
+  renderBacktestCompare();
+}
+
+function renderBacktestCompare(){
+  const box=document.getElementById("backtestCompare");
+  if(!box) return;
+  const runs=[...S.backtestCompare].map(id=>S.backtestHistory.find(x=>x.id===id)).filter(Boolean);
+  if(runs.length<2){
+    box.innerHTML=runs.length?`<div class="muted" style="margin-top:8px">已选 1 条；再勾选 1–2 条即可对比。</div>`:"";
+    return;
+  }
+  const rows=[
+    ["策略",r=>esc(r.strategy_name||"")],
+    ["回测时间",r=>esc(fmtHistAt(r.created_at))],
+    ["模板",r=>esc(r.template_name||r.template||"")],
+    ["区间",r=>`${r.days||0} 日 · 最多 ${r.max_positions||0} 只`],
+    ["年化",r=>pct((r.metrics||{}).cagr)],
+    ["最大回撤",r=>pct((r.metrics||{}).max_drawdown)],
+    ["夏普",r=>f((r.metrics||{}).sharpe,2)],
+    ["超额年化",r=>pct((r.metrics||{}).excess_cagr)],
+    ["胜率",r=>pct((r.trade_stats||{}).win_rate)],
+    ["交易次数",r=>String((r.trade_stats||{}).trades??"—")],
+    ["平均持有",r=>f((r.trade_stats||{}).avg_hold_days,1)+" 天"],
+    ["结论",r=>esc(r.verdict||"")],
+  ];
+  box.innerHTML=`<div class="bt-compare"><div style="font-size:12px;font-weight:700;color:var(--navy);margin-bottom:6px">回测对比（${runs.length} 条）</div>
+    <table><thead><tr><th>指标</th>${runs.map(r=>`<th>${esc(fmtHistAt(r.created_at))}</th>`).join("")}</tr></thead><tbody>
+    ${rows.map(([label,fn])=>`<tr><td class="muted">${label}</td>${runs.map(r=>`<td>${fn(r)}</td>`).join("")}</tr>`).join("")}
+    </tbody></table>
+    <div class="muted" style="font-size:10.5px;margin-top:6px">只比较历史指标，不代表未来收益；参数不同或区间不同不能直接判断优劣。</div></div>`;
+}
+
+async function openBacktestRun(id){
+  try{
+    const d=await api(`/api/backtests/${encodeURIComponent(id)}`);
+    const run=d.run;
+    if(!run) throw new Error("回测不存在");
+    // 历史结果只读展示；不要把它当成“当前草稿”的最近结果，避免保存时误写摘要。
+    S.lastStrategyResult=null;
+    S.lastStrategyInput={strategy_id:run.strategy_id||"",name:run.strategy_name||"回测策略",template:run.template,params:run.params||{},rules:run.rules||null};
+    renderStrategyResult(run);
+    const p=document.getElementById("strategyProgress");
+    if(p) p.textContent=`已载入历史回测：${fmtHistAt(run.created_at)}（只读）`;
+    document.getElementById("strategyResult").scrollIntoView({block:"start"});
+  }catch(e){
+    toast("载入历史回测失败："+e.message);
+  }
+}
+
+async function deleteBacktestRun(id){
+  if(!confirm("删除这条回测记录？只删除历史记录，不影响策略和回测规则。")) return;
+  try{
+    await api("/api/backtests/delete","POST",{id});
+    S.backtestCompare.delete(id);
+    await loadBacktestHistory();
+    toast("已删除");
+  }catch(e){
+    toast("删除失败："+e.message);
+  }
 }
 
 async function saveStrategy(activate, asNew){
@@ -4494,7 +4707,7 @@ function renderResult(payload){
     }</details>`:"";
     return `<div class="card" data-name="${esc(r.name)}" data-code="${esc(r.code)}" data-stance="${esc(r.stance)}">
       <h3>${esc(r.name)} ${badge(r.stance)}</h3>
-      <div class="meta">${esc(r.code)} · ${esc(r.sector)}${r.profile_source&&r.profile_source!=="universe"?' · <span class="tag">'+esc(r.role)+'</span>':''} · 综合 ${f(r.composite,1)} · 信号强度 ${Math.round((r.confidence||0)*100)}%</div>
+      <div class="meta">${esc(r.code)} · ${esc(r.sector)}${r.profile_source&&r.profile_source!=="universe"?' · <span class="tag">'+esc(r.role)+'</span>':''} · 综合 ${f(r.composite,1)}</div>
       ${r.research_stance&&r.research_stance!==r.stance?`<div class="row muted">研究结论 ${esc(STANCE[r.research_stance]||r.research_stance)} → PM 裁决 ${esc(STANCE[r.stance]||r.stance)}</div>`:""}
       ${r.position?`<div class="row"><b>你的持仓</b> ${f(r.position.quantity,0)} 股 · 成本 ${f(r.position.cost,3)} · 市值 ${f(r.position.market_value/10000,2)} 万 · 浮盈亏 ${f(r.position.pnl,0)} 元（${pct(r.position.pnl_pct)}） · 成本止损 ${f(r.position.cost_stop)}</div>`:""}
       <div class="row"><span><b>现价</b> ${f(r.price)}</span><span><b>买入区</b> ${f(r.entry_low)}–${f(r.entry_high)}</span><span><b>止损</b> ${f(r.stop)}</span></div>
