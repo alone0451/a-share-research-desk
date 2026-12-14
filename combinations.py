@@ -6,6 +6,7 @@ METRICS = {
     'above': '收盘高于均线', 'below': '收盘低于均线',
     'breakout': '收盘突破前期最高收盘', 'volume': '成交量超过前期均量倍数',
     'drawdown': '距窗口最高收盘回撤达到百分比',
+    'atr_drawdown': '距窗口最高收盘回撤达到ATR倍数',
 }
 GROUPS = ('exit', 'reduce', 'entry')
 
@@ -18,6 +19,22 @@ def pullback_rule():
                 reduce=dict(mode='all', conditions=[dict(metric='below', days=20)]),
                 exit=dict(mode='any', conditions=[dict(metric='below', days=60),
                                                   dict(metric='drawdown', days=20, value=8)]))
+
+
+def research_rules():
+    confirmation=dict(kind='combo',weight=15,reduced=7,
+        entry=dict(mode='all',conditions=[dict(metric='above',days=60,confirm=2),dict(metric='rising',days=60),dict(metric='above',days=20,confirm=2)]),
+        reduce=dict(mode='all',conditions=[dict(metric='below',days=20,confirm=2)]),
+        exit=dict(mode='any',conditions=[dict(metric='below',days=60,confirm=2),dict(metric='drawdown',days=20,value=8)]))
+    import copy
+    adaptive=copy.deepcopy(confirmation)
+    adaptive['exit']['conditions'][-1]=dict(metric='atr_drawdown',days=20,value=3)
+    return {'趋势确认（两日）':confirmation,'波动适应（ATR）':adaptive}
+
+
+def atr(rows, days):
+    return fmean(max(r['high']-r['low'],abs(r['high']-p['close']),abs(r['low']-p['close']))
+                 for p,r in zip(rows[-days-1:-1],rows[-days:]))
 
 
 def normalize(spec, number):
@@ -39,7 +56,10 @@ def normalize(spec, number):
             if metric not in METRICS:
                 raise ValueError('未知条件类型')
             cond = dict(metric=metric, days=number(item['days'], 2, 200, True))
-            if metric in ('volume', 'drawdown'):
+            if 'confirm' in item:
+                if metric not in ('above','below'):raise ValueError('连续确认仅支持高于或低于均线')
+                cond['confirm']=number(item['confirm'],1,10,True)
+            if metric in ('volume', 'drawdown', 'atr_drawdown'):
                 cond['value'] = number(item['value'], 0.01, 100)
             result.append(cond)
         rule[key] = dict(mode=group['mode'], conditions=result)
@@ -49,12 +69,15 @@ def normalize(spec, number):
 def lookback(rule):
     if rule.get('kind') != 'combo':
         return rule['slow']
-    return max(c['days'] + (c['metric'] in ('breakout', 'volume', 'rising', 'reclaim'))
+    return max(c['days'] + (c['metric'] in ('breakout', 'volume', 'rising', 'reclaim','atr_drawdown')) + c.get('confirm',1)-1
                for key in GROUPS for c in rule[key]['conditions'])
 
 
 def matches(rows, cond):
     metric, days = cond['metric'], cond['days']
+    if cond.get('confirm',1)>1:
+        single={k:v for k,v in cond.items() if k!='confirm'}
+        return all(matches(rows[:len(rows)-i],single) for i in range(cond['confirm']))
     close = rows[-1]['close']
     window = rows[-days:]
     if metric == 'volume':
@@ -68,6 +91,9 @@ def matches(rows, cond):
     if metric == 'reclaim':
         yesterday = rows[-days-1:-1]
         return yesterday[-1]['close'] <= fmean(r['close'] for r in yesterday) and close > fmean(closes)
+    if metric == 'atr_drawdown':
+        width=atr(rows,days)
+        return width>0 and max(closes)-close >= width*cond['value']
     if metric == 'drawdown':
         return close <= max(closes) * (1 - cond['value']/100)
     return close > fmean(closes) if metric == 'above' else close < fmean(closes)

@@ -1,6 +1,6 @@
 'use strict';
-function chart(id){
- return '<div class="technical"><div class="tools"><b>日 K</b><button class="mini" data-ma>均线</button><button class="mini" data-bs>B/S</button><button class="mini" data-reset>还原区间</button><button class="mini" data-expand>放大</button></div><div class="legend"></div><canvas id="'+id+'" aria-label="日线、成交量和 MACD"></canvas><small class="spanDates"></small></div>'
+function chart(id,controls=''){
+ return '<div class="technical"><div class="tools"><b>日 K</b>'+controls+'<button class="mini" data-ma>均线</button><button class="mini" data-bs>'+(id==='stockChart'?'动作':id==='replayChart'?'模拟B/S':'B/S')+'</button><button class="mini" data-reset>还原区间</button><button class="mini" data-expand>放大</button></div><div class="legend"></div><canvas id="'+id+'" aria-label="日线、成交量和 MACD"></canvas><small class="spanDates"></small></div>'
 }
 function indicators(rows,rule){
  const prices=rows.map(r=>r.close), volumes=rows.map(r=>r.volume);
@@ -18,7 +18,7 @@ function indicators(rows,rule){
  if(rule?.slow)averages.push(['退出线',prices.map((v,i)=>i+1<rule.slow?null:Math.max(...prices.slice(i+1-rule.slow,i+1))*(1-rule.stop/100))]);
  return {averages,dif,dea,hist:dif.map((v,i)=>2*(v-dea[i])),v5:sma(volumes,5),v10:sma(volumes,10)}
 }
-function candleChart(id,rows,trades=[],date=null,onPick=null,initial=rows.length,rule,seed=[]){
+function candleChart(id,rows,trades=[],date=null,onPick=null,initial=rows.length,rule,seed=[],liveMarker=null,viewport=null){
  const c=document.getElementById(id);
  if(!c||!rows.length)return;
  if(onPick&&c.focusTrade&&c.source===rows){c.focusTrade(date);return}
@@ -33,7 +33,9 @@ function candleChart(id,rows,trades=[],date=null,onPick=null,initial=rows.length
  let count=initial,start=rows.length-count,hover=-1,drag=null,markers=true,ma=true,step;
  const fmt=v=>v==null?'—':v.toFixed(2),vol=v=>v==null?'—':v>=1e8?fmt(v/1e8)+'亿':v>=1e4?fmt(v/1e4)+'万':money(v);
  const clamp=(v,l,h)=>Math.max(l,Math.min(h,v));
+ if(viewport){count=clamp(viewport.count,1,rows.length);const at=rows.findIndex(r=>r.date===viewport.startDate);start=viewport.atEnd?rows.length-count:clamp(at<0?0:at,0,rows.length-count)}
  function draw(){
+   c.viewState={startDate:rows[start].date,count,atEnd:start+count>=rows.length};
    const w=c.clientWidth,h=c.clientHeight,k=window.devicePixelRatio||1;
    if(!w||!h)return;
    c.width=w*k;c.height=h*k;ctx.scale(k,k);ctx.font='11px system-ui';
@@ -74,6 +76,9 @@ function candleChart(id,rows,trades=[],date=null,onPick=null,initial=rows.length
        lastMarker=cx;
        ctx.fillStyle=signal==='B'?'#bc3333':'#007b58';ctx.fillText(signal,cx-4,signal==='B'?y(b.low)+14:y(b.high)-6)
      }
+     if(markers&&liveMarker&&b.date===liveMarker.date){
+       ctx.fillStyle=liveMarker.temporary?'#a56713':'#12675b';ctx.fillText(liveMarker.label,cx-8,liveMarker.side==='B'?y(b.low)+28:y(b.high)-19)
+     }
    }
    if(ma)averages.forEach((a,i)=>plot(a[1],y,colors[i]));
    plot(v5,vy,colors[0]);plot(v10,vy,colors[1]);plot(dif,my,colors[0]);plot(dea,my,colors[1]);
@@ -90,7 +95,7 @@ function candleChart(id,rows,trades=[],date=null,onPick=null,initial=rows.length
      const visible=trades.filter(t=>t.date>=view[0].date&&t.date<=view.at(-1).date);
      const buys=visible.filter(t=>t.qty>0).length;
      document.querySelector('#stockDates').textContent=view[0].date+' 至 '+view.at(-1).date;
-     if(rule)document.querySelector('#stockMarkers').textContent='本区间 · B 模拟买入 '+buys+' 笔 / S 模拟卖出 '+(visible.length-buys)+' 笔';
+     document.querySelector('#stockMarkers').textContent='当前图仅显示最新动作；历史模拟成交见「策略回测」。';
    }
    find('.spanDates').textContent=count+' 个交易日 · 滚轮缩放，拖动平移'+(step<3&&markers&&trades.length?' · 放大查看密集买卖点':'')
  }
@@ -108,7 +113,7 @@ function candleChart(id,rows,trades=[],date=null,onPick=null,initial=rows.length
    }
  };
  c.onpointercancel=()=>drag=null;c.onpointerleave=()=>{hover=-1;draw()};
- find('[data-bs]').hidden=!trades.length;
+ find('[data-bs]').hidden=!trades.length&&!liveMarker;
  for(const key of ['ma','bs']){
    const btn=find('[data-'+key+']');btn.setAttribute('aria-pressed','true');
    btn.onclick=()=>{const v=key==='ma'?(ma=!ma):(markers=!markers);btn.setAttribute('aria-pressed',String(v));draw()}

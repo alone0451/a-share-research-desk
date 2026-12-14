@@ -19,3 +19,9 @@ venv/
 dist/
 build/
 *.zip
+
+output/
+验收报告-*.md
+复验报告-*.md
+config/
+.playwright-cli/

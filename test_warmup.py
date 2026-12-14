@@ -55,6 +55,19 @@ class WarmupTests(FixtureCase):
             batch=server.scan_strategy(dict(symbols=[self.symbol],rule=rule,days=120))
         self.assertIn('reason',batch[0])
 
+    def test_single_and_draft_warn_about_calendar_gaps_and_use_same_open(self):
+        from combinations import pullback_rule
+        rows=self.history.copy()
+        missing=rows.pop(-10)['date']
+        with patch.object(server,'bars',side_effect=lambda s: rows if s==self.symbol else engine.bars(s)):
+            args=dict(symbol=self.symbol,days=60)
+            result=server.dispatch('/api/compare',args)
+            draft=server.test_strategy_draft(dict(args,rule=pullback_rule()))
+            self.assertIn(missing,result['calendar_warning'])
+            self.assertEqual(draft['calendar_warning'],result['calendar_warning'])
+            self.assertEqual(draft['buy_hold'],result['reports'][0]['buy_hold'])
+            self.assertEqual(draft['buy_hold'],round((rows[-1]['close']/rows[-60]['open']-1)*100,2))
+
     def test_page_join_and_adjustment_guard(self):
         rows=self.history[-110:]
         page=[[r[k] for k in ('date','open','close','high','low','volume')] for r in rows[:13]]

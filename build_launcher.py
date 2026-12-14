@@ -10,7 +10,7 @@ import textwrap
 from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parent
-MODULES = ['background.py','model_settings.py', 'server.py', 'engine.py', 'defaults.py', 'combinations.py', 'feeds.py', 'desktop_api.py', 'desktop.swift']
+MODULES = ['background.py','model_settings.py', 'server.py', 'engine.py', 'defaults.py', 'combinations.py', 'strategy_ai.py', 'batch_backtest.py', 'feeds.py', 'fundamentals.py', 'live_quotes.py', 'market_insight.py', 'desktop_api.py', 'desktop.swift']
 SCRIPT = '''#!/bin/zsh
 umask 077
 if [[ "$1" != "--check" ]]; then

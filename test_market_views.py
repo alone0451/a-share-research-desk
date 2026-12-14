@@ -1,4 +1,6 @@
 from fixture_data import FixtureCase
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,6 +10,11 @@ import server
 
 
 class MarketViews(FixtureCase):
+    def test_market_summary_matches_dates_missing_data_and_cached_state(self):
+        if not shutil.which('node') or subprocess.run(['node','-e',"require.resolve('jsdom')"],capture_output=True).returncode:
+            self.skipTest('Requires Node and jsdom')
+        subprocess.run(['node','test_market_summary.cjs'],check=True,cwd=server.ROOT)
+
     def test_indices_offline_and_cache(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(server,'DATA',Path(tmp)), \
                 patch.object(server,'read',lambda name: server.json.loads((Path(tmp)/name).read_bytes())):

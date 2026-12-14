@@ -1,5 +1,5 @@
 """Close-based research calculations shared by the dashboard and replay."""
-from combinations import evaluate, lookback, pullback_rule
+from combinations import evaluate, lookback, pullback_rule, research_rules
 import csv
 import json
 import math
@@ -10,12 +10,20 @@ from defaults import initialize_data
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / 'data'
 initialize_data(DATA)
+CLOSING_HISTORIES = {}
+
+
+def action_label(n, qty, bound=True):
+    if n is None:
+        return '样本不足' if bound else '待绑定'
+    return ('加仓' if qty else '买入') if n>0 else ('清仓' if -n==qty else '减仓') if n<0 else ('持有' if qty else '观察')
 
 
 def read(name):
     value = json.loads((DATA / name).read_text())
     if name == 'account.json':
         value['rules'].setdefault('趋势回踩企稳', pullback_rule())
+        for name,rule in research_rules().items():value['rules'].setdefault(name,rule)
     return value
 
 
@@ -49,8 +57,11 @@ def order(sig, price, qty, cash, capital, lot=100):
     if sig.get('stage') == 'hold':
         return 0
     target = int(capital * sig['fraction'] / price / lot) * lot
-    if sig.get('stage') == 'reduce' and qty <= target:
-        return 0
+    if sig.get('stage') == 'reduce':
+        # Sell the smallest whole-lot amount that respects the cap.
+        limit = capital * sig['fraction'] / price
+        excess = qty - limit
+        return -min(qty, max(0, math.ceil((excess-1e-9)/lot))*lot)
     if target == 0:
         return -qty
     if target < qty:
@@ -100,19 +111,25 @@ def replay(rows, rule, capital, lot=100, *, warmup=None):
                 begin=rows[0]['date'], end=rows[-1]['date'], days=len(rows), warmup=len(prefix), open_qty=qty)
 
 
+def confirmed_bars(symbol):
+    saved=bars(symbol)
+    recent=CLOSING_HISTORIES.get(symbol)
+    return recent if recent and (not saved or recent[-1]['date']>=saved[-1]['date']) else saved
+
+
 def dashboard():
     acct,cat,funds = read('account.json'),read('catalog.json'),read('funds.json')
-    history={s:bars(s) for s in cat}
+    history={s:confirmed_bars(s) if s in acct['stocks'] else bars(s) for s in cat}
     stocks=acct['stocks']
     mv=sum(history[s][-1]['close']*p['qty'] for s,p in stocks.items())
-    cash=acct['capital']-mv
+    cash=acct.get('cash',acct['capital']-mv)
     items=[]
     for s,p in stocks.items():
         rows=history[s]; prices=[r['close'] for r in rows]; price=prices[-1]; qty=p['qty']
         rule=acct['rules'].get(p['rule'])
         sig=signal(rows,rule) if rule else None
         n=order(sig, price, qty, cash, acct['capital'], 200 if s.startswith('sh688') else 100) if sig else None
-        action=('待绑定' if not rule else '样本不足') if n is None else ('加仓' if qty else '买入') if n>0 else ('清仓' if -n==qty else '减仓') if n<0 else ('持有' if qty else '观察')
+        action=action_label(n,qty,bool(rule))
         trades = replay(rows,rule,acct['capital'],200 if s.startswith('sh688') else 100)['trades'] if rule else []
         items.append(dict(trades=trades,symbol=s,**cat[s],**p,price=price,pct=change(prices,1),history=rows,date=rows[-1]['date'],sig=sig,n=n,action=action,fund=funds.get(s)))
     idx=history.get('sh000300',[]); end=min((rows[-1]['date'] for rows in history.values() if rows),default='暂无行情')

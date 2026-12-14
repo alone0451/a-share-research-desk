@@ -16,10 +16,12 @@ from defaults import initialize_data
 class FixtureCase(unittest.TestCase):
     def setUp(self):
         super().setUp()
+        self.enterContext(patch.object(engine,'CLOSING_HISTORIES',{}))
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root=Path(tmp.name)
         initialize_data(root)
+        self.enterContext(patch.object(server,'research_history_fallback',return_value=None))
         days=[]
         day=date(2023,1,2)
         while len(days)<520:

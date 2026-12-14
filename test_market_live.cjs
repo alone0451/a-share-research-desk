@@ -1,0 +1,17 @@
+const {JSDOM}=require('jsdom'),fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict');
+const first=JSON.parse(fs.readFileSync(0,'utf8')),dom=new JSDOM('<div id="host"></div>',{url:'http://stock.test',runScripts:'outside-only'}),w=dom.window,d=w.document,ctx=dom.getInternalVMContext();
+w.ResizeObserver=class{observe(){}disconnect(){}};w.HTMLCanvasElement.prototype.getContext=()=>new Proxy({},{get:()=>()=>{},set:()=>true});
+Object.defineProperty(w.HTMLCanvasElement.prototype,'clientWidth',{get:()=>900});Object.defineProperty(w.HTMLCanvasElement.prototype,'clientHeight',{get:()=>410});
+vm.runInContext(`const $=s=>document.querySelector(s),money=v=>String(v),pct=v=>v.toFixed(2)+'%',tint=v=>v>0?'up':'down',periodValue=v=>Number(v);let page='market';let indexData={};function tradingHours(){return false}function renderMarketSummary(){}`,ctx);
+for(const file of ['charts','live'])vm.runInContext(fs.readFileSync('static/'+file+'.js','utf8'),ctx);
+let reply=first,requests=0;
+w.api=async(path)=>{requests++;if(path==='live')return reply;return {quotes:[{symbol:'sh000001',at:first.at,price:2000,pct:1},{symbol:'sh000300',at:first.at,price:999,pct:2}]}};
+d.querySelector('#host').innerHTML='<div id="indices">'+['sh000001','sh000300'].map(s=>'<button data-index="'+s+'"><strong></strong><span></span><small class="indexQuoteTime"></small></button>').join('')+'</div><small id="indexLiveStatus"></small>'+w.chart('idx','<select id="indexWindow"><option value="60">60</option></select>');
+const c=d.querySelector('#idx');c.baseRows=first.history.slice(0,-1);c.baseCount=60;
+(async()=>{w.attachIndexLive('sh000300');await new Promise(r=>setImmediate(r));
+assert.equal(c.source.at(-1).date,first.date);assert.equal(d.querySelector('[data-index=sh000300] strong').textContent,first.price.toFixed(2));assert.equal(d.querySelector('[data-index=sh000001] strong').textContent,'2000.00');
+c.onwheel({preventDefault(){},offsetX:400,deltaY:-1});const count=c.viewState.count;
+reply={...first,at:'2026-12-11T10:31:00+08:00',price:42.6,history:[...first.history.slice(0,-1),{...first.history.at(-1),close:42.6}]};await vm.runInContext('indexRefresh()',ctx);
+assert.equal(c.source.at(-1).close,42.6);assert.equal(c.viewState.count,count);assert.ok(d.querySelector('#indexLiveStatus').textContent.includes('未收盘'));
+w.stopIndexLive();assert.equal(vm.runInContext('indexRefresh',ctx),null);
+})().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>w.close());

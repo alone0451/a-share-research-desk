@@ -1,0 +1,53 @@
+// Exercise the shipped panel and request lifecycle using generated financials.
+const {JSDOM}=require('jsdom'),fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict');
+const data=JSON.parse(fs.readFileSync(0,'utf8'));
+const dom=new JSDOM('<div id="host"></div>',{url:'http://stock.test',runScripts:'outside-only'});
+const w=dom.window,doc=w.document,ctx=dom.getInternalVMContext();
+vm.runInContext(`const $=s=>document.querySelector(s),esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),money=v=>Number(v).toLocaleString('zh-CN',{maximumFractionDigits:2});`,ctx);
+let reply=data,fail=false,requests=[];
+w.api=async(path,body)=>{requests.push({path,body});if(fail)throw Error('测试网络失败');return reply};
+vm.runInContext(fs.readFileSync('static/financials.js','utf8'),ctx);
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+function mount(symbol='sh600000'){
+ doc.querySelector('#host').innerHTML=w.financialPanel();w.attachFinancial({symbol});
+}
+(async()=>{
+ mount();await tick();
+ assert.equal(doc.querySelectorAll('.financialMetric').length,6);
+ assert.equal(doc.querySelectorAll('.financialHelp').length,6);
+ assert.ok(!doc.querySelector('#financialBody').textContent.includes('怎么看 · 还需核实什么'));
+ const help=doc.querySelector('.financialHelp');help.querySelector('summary').click();assert.ok(help.open);
+ assert.equal(doc.querySelector('.financialSummary b').textContent,data.analysis.summary);
+ assert.ok(doc.querySelector('.financialSummary p').textContent.includes('股价方向'));
+ assert.equal(doc.querySelector('.financialImpact'),null);
+ assert.equal(doc.querySelector('.financialLookup'),null);
+ assert.equal(doc.querySelector('.financialSources'),null);
+ assert.equal(doc.querySelector('#financialBody a'),null);
+ assert.ok(doc.querySelector('#financialHistoryContent').hidden);
+ assert.ok(doc.querySelector('#financialBasis').closest('.compactHead'));
+ assert.ok(!doc.querySelector('.financialCards').textContent.includes('暂无数据'));
+ assert.ok(doc.querySelector('#financialBody').textContent.includes('不参与买卖信号'));
+ const basis=doc.querySelector('#financialBasis');
+ basis.value='quarters';basis.dispatchEvent(new w.Event('change'));
+ assert.equal(doc.querySelector('#financialHistoryContent').hidden,false);
+ assert.ok(doc.querySelector('#financialHistoryTable').textContent.includes('2026 Q3'));
+ assert.ok(doc.querySelector('#financialBasisNote').textContent.includes('上方解读保持最新累计'));
+ basis.value='annual';basis.dispatchEvent(new w.Event('change'));
+ assert.equal(doc.querySelectorAll('#financialHistoryTable tbody tr').length,3);
+ doc.querySelector('#toggleFinancialHistory').click();
+ assert.ok(doc.querySelector('#financialHistoryContent').hidden);
+ reply={...data,stale:true,fetch_message:'测试：更新失败，沿用缓存'};
+ doc.querySelector('#refreshFinancial').click();await tick();
+ assert.ok(requests.at(-1).body.refresh);
+ assert.ok(doc.querySelector('#financialStatus').textContent.includes('沿用缓存'));
+ fail=true;doc.querySelector('#refreshFinancial').click();await tick();
+ assert.equal(doc.querySelectorAll('.financialMetric').length,6);
+ assert.ok(doc.querySelector('#financialStatus').textContent.includes('上次读取'));
+ fail=true;mount('sz000001');await tick();
+ assert.equal(doc.querySelectorAll('.financialMetric').length,0);
+ assert.ok(doc.querySelector('#financialBody').textContent.includes('暂不生成经营结论'));
+ assert.equal(doc.querySelector('#refreshFinancial').disabled,false);
+ fail=false;reply={...data,name:'<img src=x onerror=alert(1)>'};mount();await tick();
+ assert.equal(doc.querySelector('#financialBody img'),null);
+ assert.ok(doc.querySelector('#financialBody').textContent.includes('<img'));
+})().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>w.close());
