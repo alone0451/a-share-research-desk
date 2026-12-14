@@ -229,12 +229,12 @@ def live_quote(symbol):
             result['signal_message']='尚未取得有效收盘行情，盘中临时提示已隐藏。'
             return result
         result['signal_message']='历史日线不足，暂不生成 B/S 条件提示。'
-        sig=signal(result['history'],rule)
+        sig=signal(result['history'],rule,explain=True)
         if sig:
             n=order(sig,result['price'],holding['qty'],state['cash'],account['capital'],200 if symbol.startswith('sh688') else 100)
             action=engine.action_label(n,holding['qty'])
             if result['confirmed'] and item:
-                n,action=item['n'],item['action']
+                n,action,sig=item['n'],item['action'],item['sig']
             prefix='收盘动作' if result['confirmed'] else '盘中预估'
             result['current_action']=dict(action=action,n=n,sig=sig,date=result['date'],at=result['at'],temporary=not result['confirmed'])
             if n:

@@ -35,6 +35,17 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
  for(const button of doc.querySelectorAll('nav [data-page]')){
    const page=button.dataset.page;
    button.click();await tick();
+   assert.equal(find('.heading > h1').textContent,button.textContent);
+   assert.equal(find('.heading').children.length,2);
+   assert.equal(find('.heading > #actions')!==null,true);
+   assert.equal(find('#dateline'),null);
+   if(page==='market'){
+     assert.ok(find('#allRefresh'));
+     assert.equal(find('#indexLiveStatus'),null);
+     assert.match(find('#indexChart').textContent,/日线暂不可用/);
+     assert.equal(find('#content').textContent.includes('undefined'),false);
+     assert.equal(find('#content').textContent.split('2026-01-01').length,2);
+   }
    if(page==='screen'){
      find('#batchDays').value='10y';
      find('#startScreen').click();await tick();

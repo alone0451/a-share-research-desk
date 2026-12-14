@@ -92,10 +92,7 @@ function candleChart(id,rows,trades=[],date=null,onPick=null,initial=rows.length
    }
    find('.legend').innerHTML=r.date+'　开 '+fmt(r.open)+'　高 '+fmt(r.high)+'　低 '+fmt(r.low)+'　收 '+fmt(r.close)+(ma?'<br>'+averages.map(([label,a],i)=>'<span style="color:'+colors[i]+'">'+label+' '+fmt(a[j])+'</span>').join('　'):'');
    if(id==='stockChart'){
-     const visible=trades.filter(t=>t.date>=view[0].date&&t.date<=view.at(-1).date);
-     const buys=visible.filter(t=>t.qty>0).length;
      document.querySelector('#stockDates').textContent=view[0].date+' 至 '+view.at(-1).date;
-     document.querySelector('#stockMarkers').textContent='当前图仅显示最新动作；历史模拟成交见「策略回测」。';
    }
    find('.spanDates').textContent=count+' 个交易日 · 滚轮缩放，拖动平移'+(step<3&&markers&&trades.length?' · 放大查看密集买卖点':'')
  }

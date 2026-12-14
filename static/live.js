@@ -6,10 +6,14 @@ const latestIndexQuotes=new Map();
 const latestQuotes=new Map();
 const latestActions=new Map();
 const quoteModes=new Map(),quoteMessages=new Map();
-function actionLabel(action,paused=false){
- if(paused)return '预估暂停';
- if(!action)return '正在同步动作…';
- return (action.temporary?'盘中预估 · ':'收盘动作 · ')+action.action
+function paintQuoteAction(symbol){
+ const badge=document.getElementById('quoteAction');
+ if(!badge||badge.dataset.symbol!==symbol)return;
+ const action=latestActions.get(symbol);
+ const temporary=!!action?.temporary;
+ const text=!action?'':action.paused?'预估暂停':(temporary?'盘中预估 · ':'收盘动作 · ')+action.action;
+ if(badge.textContent!==text)badge.textContent=text;
+ if(badge.classList.contains('temporary')!==temporary)badge.classList.toggle('temporary',temporary)
 }
 function quoteDelay(path,body){
  if(typeof viewReads==='undefined')return 15000;
@@ -25,7 +29,7 @@ function rememberAction(q){
  const old=latestActions.get(q.symbol);if(old&&q.at<old.at)return;
  if(!q.price&&q.action_failed)markCached(q.symbol,q.fetch_message);
  latestActions.set(q.symbol,q.stale||q.action_failed||!q.current_action?{at:q.at,action:'预估暂停',paused:true,temporary:false,reason:q.fetch_message||q.signal_message}:{...q.current_action,at:q.at,paused:false});
- paintListAction(q.symbol)
+ paintListAction(q.symbol);paintQuoteAction(q.symbol)
 }
 function paintListAction(symbol){
  const row=document.querySelector('[data-s="'+symbol+'"]');if(!row)return;
@@ -36,10 +40,14 @@ function portfolioTotals(){
  const held=(d.items||[]).filter(s=>s.qty>0);
  const mv=held.reduce((sum,s)=>sum+s.qty*displayQuote(s).price,0);
  const cash=d.cash,total=cash+mv;
+ const missing=held.filter(s=>!Number.isFinite(s.cost)||s.cost<=0).length;
+ const basis=held.reduce((sum,s)=>sum+s.qty*s.cost,0);
+ const profit=missing?null:Math.round((mv-basis)*100)/100;
+ const profitRate=!missing&&basis>0?100*profit/basis:null;
  const quotes=held.map(displayQuote);
  const cached=quotes.filter(q=>q.cached).length;
  const updated=quotes.filter(q=>q.at&&!q.cached&&!q.confirmed).length;
- return {mv,cash,total,weight:total>0?100*mv/total:null,updated,cached,closed:held.length-updated-cached,count:held.length};
+ return {mv,cash,total,profit,profitRate,missing,weight:total>0?100*mv/total:null,updated,cached,closed:held.length-updated-cached,count:held.length};
 }
 function paintPortfolio(){
  if(typeof d==='undefined'||!d)return;
@@ -55,6 +63,14 @@ function paintPortfolio(){
   weight.textContent=item&&t.total>0?money(100*item.qty*displayQuote(item).price/t.total)+'%':'—'
  }
  cards[2].querySelector('.value').textContent='¥'+money(t.cash);
+ if(cards[3]){
+  const amount=cards[3].querySelector('.value'),note=cards[3].querySelector('small:last-child');
+  amount.textContent=t.missing?'—':(t.profit>0?'+':t.profit<0?'−':'')+'¥'+money(Math.abs(t.profit));
+  amount.className='value '+tint(t.profit);
+  note.textContent=!t.count?'暂无持仓':t.missing?t.missing+' 只持仓待补成本':'持仓收益率 '+pct(t.profitRate);
+  note.className=tint(t.profit);
+  cards[3].title='持仓市值减去持仓总成本，收益率按持仓总成本计算。仅统计当前持仓。'
+ }
 }
 function displayQuote(stock){
  const q=latestQuotes.get(stock.symbol);
@@ -251,8 +267,6 @@ function attachLive(stock){
      if(open&&updated.querySelector('details'))updated.querySelector('details').open=true
     }
    }
-   const action=$('#quoteAction');
-   if(action){action.textContent=actionLabel(next.current_action,next.stale||!next.current_action);action.classList.toggle('temporary',!next.confirmed&&!next.stale)}
    if($('#previewStatus'))$('#previewStatus').textContent=next.signal_message;
    if(next.fetch_message)status.textContent+=' · '+next.fetch_message;
    quoteMessages.set(stock.symbol,{status:status.textContent,signal:signal.textContent,at:next.at});
@@ -263,7 +277,7 @@ function attachLive(stock){
    rememberAction(next);
    signal.title='列表与图上使用相同的当前动作，盘中标为盘中预估；历史模拟成交仅在策略回测页显示。';
    draw();
-  }catch(e){if(active()){quoteMessages.delete(stock.symbol);status.textContent=e.message+' · 动态行情未更新';signal.textContent='新行情获取失败，当前动作预估暂停。';if($('#quoteAction'))$('#quoteAction').textContent='预估暂停';rememberAction({symbol:stock.symbol,at:latestActions.get(stock.symbol)?.at||'',action_failed:true});if(typeof closingPlan==='function'&&$('#closingPlan')){planHTML=closingPlan(stock);$('#closingPlan').outerHTML=planHTML}if(data){data={...data,marker:null};draw()}}}
+  }catch(e){if(active()){quoteMessages.delete(stock.symbol);status.textContent=e.message+' · 动态行情未更新';signal.textContent='新行情获取失败，当前动作预估暂停。';rememberAction({symbol:stock.symbol,at:latestActions.get(stock.symbol)?.at||'',action_failed:true});if(typeof closingPlan==='function'&&$('#closingPlan')){planHTML=closingPlan(stock);$('#closingPlan').outerHTML=planHTML}if(data){data={...data,marker:null};draw()}}}
   finally{busy=false;if(active()){button.disabled=false;schedule()}}
  }
  function visibility(){if(!document.hidden&&active()&&tradingHours())load()}

@@ -1,5 +1,5 @@
 """Close-based research calculations shared by the dashboard and replay."""
-from combinations import evaluate, lookback, pullback_rule, research_rules
+from combinations import evaluate, matches, lookback, pullback_rule, research_rules
 import csv
 import json
 import math
@@ -38,9 +38,33 @@ def change(prices, days):
     return round(100 * (prices[-1] / prices[-days - 1] - 1), 2) if len(prices) > days else None
 
 
-def signal(rows, rule):
+def condition_reason(c):
+    days=c['days']
+    metric=c['metric']
+    value=c.get('value')
+    confirm=c.get('confirm',1)
+    if metric in ('above','below'):
+        duration=f'连续{confirm}日' if confirm>1 else ''
+        direction='高于' if metric=='above' else '低于'
+        return f'股价{duration}{direction}{days}日均线'
+    return {
+        'rising':f'{days}日均线高于前一交易日',
+        'reclaim':f'股价重新站上{days}日均线',
+        'breakout':f'股价突破此前{days}日最高收盘价',
+        'volume':f'成交量达到此前{days}日均量的{value}倍或以上',
+        'drawdown':f'股价较近{days}日最高收盘价回撤至少{value}%',
+        'atr_drawdown':f'较近{days}日最高收盘价的回撤达到{value}倍平均真实波幅（ATR）'
+    }[metric]
+
+
+def signal(rows, rule, *, explain=False):
     if rule.get('kind') == 'combo':
-        return evaluate(rows, rule)
+        sig=evaluate(rows, rule)
+        if explain and sig and sig['stage']!='hold':
+            conditions=rule[sig['stage']]['conditions']
+            met=[condition_reason(c) for c in conditions if matches(rows,c)]
+            sig['reason']='，且'.join(met[:2]) if len(met)<=2 else f'{met[0]}等{len(met)}项条件已满足'
+        return sig
     closes = [r['close'] for r in rows[-rule['slow']:]]
     if len(closes) < rule['slow']:
         return None
@@ -50,7 +74,21 @@ def signal(rows, rule):
     stop = max(closes) * (1 - rule['stop'] / 100)
     active = closes[-1] >= max(fast, stop) and fast > slow
     fraction = rule['weight'] / 100 if active else (rule['weight'] / 200 if fast > slow and closes[-1] >= max(slow, stop) else 0)
-    return dict(fast=round(fast, 3), slow=round(slow, 3), stop=round(stop, 3), fraction=fraction)
+    sig=dict(fast=round(fast, 3), slow=round(slow, 3), stop=round(stop, 3), fraction=fraction)
+    if explain:
+        short,long=rule['fast'],rule['slow']
+        if closes[-1]<stop:
+            reason=f'股价较近{long}日最高收盘价回撤超过{rule["stop"]}%'
+        elif fast<=slow:
+            reason=f'{short}日均线未高于{long}日均线'
+        elif closes[-1]<slow:
+            reason=f'股价低于{long}日均线'
+        elif not active:
+            reason=f'股价低于{short}日均线，但仍在{long}日均线或以上'
+        else:
+            reason=f'{short}日均线高于{long}日均线，股价不低于{short}日均线'
+        sig['reason']=reason
+    return sig
 
 
 def order(sig, price, qty, cash, capital, lot=100):
@@ -127,7 +165,7 @@ def dashboard():
     for s,p in stocks.items():
         rows=history[s]; prices=[r['close'] for r in rows]; price=prices[-1]; qty=p['qty']
         rule=acct['rules'].get(p['rule'])
-        sig=signal(rows,rule) if rule else None
+        sig=signal(rows,rule,explain=True) if rule else None
         n=order(sig, price, qty, cash, acct['capital'], 200 if s.startswith('sh688') else 100) if sig else None
         action=action_label(n,qty,bool(rule))
         trades = replay(rows,rule,acct['capital'],200 if s.startswith('sh688') else 100)['trades'] if rule else []

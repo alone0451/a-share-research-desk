@@ -14,6 +14,29 @@ def sample_rule(volume=False):
 
 
 class ComboTest(unittest.TestCase):
+    def test_action_explanation_matches_trigger_and_preserves_signal(self):
+        rule=sample_rule()
+        for last,stage,text in [(61,'entry','突破此前20日'),(54.6,'reduce','低于10日均线'),(52,'exit','回撤至少8%'),(59,'hold','')]:
+            rows=[dict(close=i,volume=100) for i in range(1,60)]+[dict(close=last,volume=100)]
+            explained=signal(rows,rule,explain=True)
+            self.assertEqual(explained['stage'],stage)
+            reason=explained.pop('reason','')
+            self.assertIn(text,reason)
+            if stage=='exit':self.assertNotIn('低于60日',reason)
+            self.assertEqual(explained,signal(rows,rule))
+        rule['reduce']['conditions'][0]['confirm']=2
+        rows[-2]['close']=53.9
+        rows[-1]['close']=53.8
+        self.assertIn('连续2日低于10日均线',signal(rows,rule,explain=True)['reason'])
+
+    def test_average_action_reasons(self):
+        rule=dict(fast=2,slow=4,weight=20,stop=10)
+        for price,text in [(14,'不低于2日均线'),(12,'仍在4日均线'),(10,'回撤超过10%')]:
+            rows=[dict(close=v) for v in [9,10,13,price]]
+            desc=signal(rows,rule,explain=True)
+            self.assertIn(text,desc.pop('reason'))
+            self.assertEqual(desc,signal(rows,rule))
+
     def test_priority_and_guard(self):
         rows=[dict(close=i,volume=100) for i in range(1,61)]
         rule=sample_rule()

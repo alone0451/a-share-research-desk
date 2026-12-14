@@ -133,10 +133,10 @@ function batchReplay(source,symbols,saved=null){
 
 function screenFilters(){return {rule:$('#batchStrategy').value,days:periodValue($('#batchDays').value),minCount:+$('#minCount').value,maxDD:+$('#maxDD').value,excludeST:$('#noST').checked}}
 function screenPage(){
-  $('#content').innerHTML='<section class="card"><h2>沪深北 A 股 · 策略筛选</h2>'+backtestControls()+
+  $('#content').innerHTML='<section class="card" aria-label="策略筛选">'+backtestControls()+
     '<div class="tools"><label><input type="checkbox" id="noST" checked> 排除 ST</label><label>至少平仓 <input type="number" id="minCount" value="0" min="0" max="3000"> 轮</label><label>最大回撤 ≤ <input type="number" id="maxDD" value="100" min="0" max="100"> %</label><select id="screenMode"><option value="leaders">历史收益 Top 10</option><option value="entries">最新收盘新增入场 Top 10</option></select></div>'+
     '<div class="tools"><button class="primary" id="startScreen">开始全市场回测</button><button id="resumeScreen" hidden>继续上次任务</button><button id="retryScreen" hidden>重试失败项</button><button id="stopScreen" disabled>停止</button><small id="scanHint"></small></div>'+
-    '<div id="screenState"></div><details class="foot"><summary>排名口径与数据范围</summary>按当前上市名单回测，不含已退市股票。只排名交易日与沪深300逐日一致、预热完整的样本。历史榜要求有模拟成交。新增入场指上个交易日未满足、本次收盘满足入场条件，按同区间收益排序。末段收益取最后 30% 独立重跑，平仓轮数少时排名容易受单次交易影响。</details></section>';
+    '<div id="screenState"></div><details class="foot"><summary>排名口径与数据范围</summary>按沪深北 A 股当前上市名单回测，不含已退市股票。只排名交易日与沪深300逐日一致、预热完整的样本。历史榜要求有模拟成交。新增入场指上个交易日未满足、本次收盘满足入场条件，按同区间收益排序。末段收益取最后 30% 独立重跑，平仓轮数少时排名容易受单次交易影响。</details></section>';
   const host=$('#screenState'),start=$('#startScreen'),stop=$('#stopScreen'),resume=$('#resumeScreen'),retry=$('#retryScreen'),hint=$('#scanHint');
   const controls=['#batchStrategy','#batchDays','#noST','#minCount','#maxDD'].map($);
   let restore=true,pending=false,stopRequested=false;
@@ -281,8 +281,8 @@ function renderIndices(){
  }).join('');
  host.querySelectorAll('button').forEach(b=>b.onclick=()=>{selectedIndexCode=b.dataset.index;renderIndices()});
  const rows=indexData[selectedIndexCode];
- $('#indexChart').innerHTML='<h2>'+indexNames[selectedIndexCode]+' · '+selectedIndexCode.toUpperCase()+'</h2><small id="indexLiveStatus">正在同步指数动态行情…</small>'+(rows?chart('idx','<select id="indexWindow" aria-label="指数日 K 区间">'+periodOptions(indexWindow,true)+'</select>'):'日线暂不可用，请更新全市场。');
- if(rows){attachHistory($('#indexWindow'),'idx',selectedIndexCode,rows,null,n=>indexWindow=n);attachIndexLive(selectedIndexCode)}
+ $('#indexChart').innerHTML='<h2>'+indexNames[selectedIndexCode]+' · '+selectedIndexCode.toUpperCase()+'</h2>'+(rows?.length?'<small id="indexLiveStatus">正在同步指数动态行情…</small>'+chart('idx','<select id="indexWindow" aria-label="指数日 K 区间">'+periodOptions(indexWindow,true)+'</select>'):'日线暂不可用，请更新全市场。');
+ if(rows?.length){attachHistory($('#indexWindow'),'idx',selectedIndexCode,rows,null,n=>indexWindow=n);attachIndexLive(selectedIndexCode)}
  renderMarketSummary()
 }
 async function loadIndices(refresh=false){
@@ -303,12 +303,11 @@ function renderOverview(m,host){
  const active=m.up+m.down+m.flat;
  const distribution=m.distribution||[m.down,m.flat,m.up],labels=m.distribution?['≤−5%','−5~−2','−2~0','平','0~2','2~5','≥5%']:['跌','平','涨'];
  const maximum=Math.max(1,...distribution);
- host.innerHTML='<div class="cardhead"><h2>市场宽度</h2><small>沪深北 · '+m.coverage+' 只</small></div>'+
+ host.innerHTML='<div class="cardhead"><h2>市场宽度</h2><small>沪深北'+(Number.isFinite(m.coverage)?' · '+m.coverage+' 只':'')+'</small></div>'+
  '<div class="tools"><b class="up">涨 '+m.up+'</b> 平 '+m.flat+' <b class="down">跌 '+m.down+'</b></div>'+
  '<div class="distribution">'+distribution.map((n,i)=>'<div>'+n+'<i style="height:'+Math.round(n/maximum*48)+'px;background:'+(i<(distribution.length-1)/2?'#12836d':i===(distribution.length-1)/2?'#98a6a4':'#cd4d49')+'"></i>'+labels[i]+'</div>').join('')+'</div>'+
  '<div class="breadthStats"><span>上涨 '+(active?(100*m.up/active).toFixed(1)+'%':'—')+'</span><span>中位数 '+pct(m.median)+'</span><span>成交 '+money(m.amount)+' 亿</span></div>'+
- '<div class="sizeStrip" title="按总市值排序，前 300 只、随后 500 只及其余个股的等权平均涨跌幅">'+m.sizes.map(x=>'<span>'+esc(x.name)+' <b class="'+tint(x.day)+'">'+pct(x.day)+'</b></span>').join('')+'</div>'+
- '<small>采集于 '+esc(m.at.slice(0,16).replace('T',' '))+'</small>';
+ '<div class="sizeStrip" title="按总市值排序，前 300 只、随后 500 只及其余个股的等权平均涨跌幅">'+m.sizes.map(x=>'<span>'+esc(x.name)+' <b class="'+tint(x.day)+'">'+pct(x.day)+'</b></span>').join('')+'</div>';
  const max=Math.max(.01,...m.boards.map(b=>Math.abs(b.day)));
  $('#industries').innerHTML=[1,-1].map(sign=>{
    const rows=m.boards.filter(b=>b.day*sign>0).sort((a,b)=>sign*(b.day-a.day)).slice(0,5);

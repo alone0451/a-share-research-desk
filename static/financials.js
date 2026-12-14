@@ -1,7 +1,7 @@
 'use strict';
 const financialResults=new Map(),financialViews=new Map();
-function financialPanel(){
- return '<section class="financial section" aria-label="财报与经营解读"><div class="cardhead compactHead"><h3>财报与经营解读</h3><div class="compactActions"><small id="financialStatus" role="status">正在读取…</small><button class="mini" id="refreshFinancial">更新财报</button></div></div><div id="financialBody"></div></section>'
+function financialPanel(name){
+ return '<section class="financial section" aria-label="财报与经营解读"><div class="cardhead compactHead"><h2>'+(name?esc(name)+' · ':'')+'财报与经营解读</h2><div class="compactActions"><small id="financialStatus" role="status">正在读取…</small><button class="mini" id="refreshFinancial">更新财报</button></div></div><div id="financialBody"></div></section>'
 }
 function financialAmount(value){
  if(value==null)return '—';
