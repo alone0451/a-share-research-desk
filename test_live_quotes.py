@@ -74,6 +74,51 @@ class LiveTests(FixtureCase):
         monday=self.now+timedelta(days=3)
         self.assertTrue(download_live('sh600000',self.query,monday)['stale'])
 
+    def test_auction_and_close_use_only_matching_confirmed_day(self):
+        symbol='sh600000'
+        clock=self.enterContext(patch.object(server,'datetime',wraps=datetime))
+        rows=download_live(symbol,self.query,self.now)['history']
+        engine.CLOSING_HISTORIES[symbol]=rows
+        fetch=self.enterContext(patch.object(server,'fresh_quote',side_effect=ValueError('报价未形成')))
+        with patch.object(server,'download_quotes',side_effect=AssertionError('集合竞价不使用批量报价')):
+            clock.now.return_value=(self.now+timedelta(days=3)).replace(hour=9,minute=25)
+            live=server.live_quote(symbol)
+            listed=server.list_quotes([symbol])['quotes'][0]
+            fetch.assert_not_called()
+            self.assertEqual(live['session'],'preopen')
+            self.assertTrue(live['confirmed'])
+            self.assertFalse(live['is_today'])
+            self.assertEqual(live['current_action'],listed['current_action'])
+            self.assertFalse(live['current_action']['temporary'])
+            self.assertEqual(live['current_action']['date'],'2026-12-11')
+        clock.now.return_value=clock.now.return_value.replace(minute=30)
+        with self.assertRaisesRegex(ValueError,'报价未形成'):server.live_quote(symbol)
+        clock.now.return_value=self.now.replace(hour=15)
+        self.assertTrue(server.live_quote(symbol)['is_today'])
+        clock.now.return_value+=timedelta(days=3)
+        with self.assertRaisesRegex(ValueError,'报价未形成'):server.live_quote(symbol)
+
+    def test_lunch_preserves_recent_morning_snapshot_only(self):
+        symbol='sh600000'
+        clock=self.enterContext(patch.object(server,'datetime',wraps=datetime))
+        clock.now.return_value=self.now.replace(hour=12)
+        self.daily['data'][symbol]['qt'][symbol][30]='20261211112958'
+        data=download_live(symbol,self.query,self.now.replace(hour=11,minute=29,second=59))
+        server.live_cache[symbol]=(0,data)
+        with patch.object(server,'fresh_quote',side_effect=ValueError('连接超时')) as fetch:
+            lunch=server.live_quote(symbol)
+            fetch.assert_not_called()
+            self.assertEqual(lunch['session'],'lunch')
+            self.assertTrue(lunch['current_action']['temporary'])
+            self.assertEqual(lunch['at'],data['at'])
+            server.dispatch('/api/live',dict(symbol=symbol,retry=True))
+            fetch.assert_called_once_with(symbol)
+            fetch.reset_mock()
+            clock.now.return_value=self.now.replace(hour=13)
+            failed=server.live_quote(symbol)
+            self.assertIsNone(failed['current_action'])
+            self.assertIn('连接超时',failed['fetch_message'])
+
     def test_market_sessions_and_weekend_display(self):
         self.assertEqual(session(self.now.replace(hour=8)),'preopen')
         self.assertEqual(session(self.now.replace(hour=12)),'lunch')
@@ -207,6 +252,50 @@ class LiveTests(FixtureCase):
         subprocess.run(['node','test_action_views.cjs'],input=json.dumps(dict(dashboard=dashboard,compare=compare,live=live,quotes=quotes,finance=finance)),
                        text=True,check=True,cwd=server.ROOT)
 
+    def test_first_prices_are_scoped_fresh_and_independent_of_replay(self):
+        clock=self.enterContext(patch.object(server,'datetime',wraps=datetime))
+        clock.now.return_value=self.now
+        symbol='sh600000'
+        q=dict(symbol=symbol,price=42.5,pct=1.19,at=self.now.isoformat())
+        with patch.object(server,'download_quotes',return_value=[q]),patch.object(server,'live_quote',side_effect=AssertionError):
+            fast=server.dispatch('/api/prices',dict(symbols=[symbol]))
+            self.assertEqual(fast['quotes'][0]['price'],42.5)
+            with self.assertRaises(ValueError):server.dispatch('/api/prices',dict(symbols=['sh601318']))
+        self.assertEqual(server.dashboard_view()['prices'],[q])
+        clock.now.return_value+=timedelta(seconds=16)
+        self.assertEqual(server.dashboard_view()['prices'],[])
+        data=download_live(symbol,self.query,self.now)
+        with patch.object(server,'download_live',return_value=data),patch.object(engine,'replay',side_effect=AssertionError):
+            live=server.live_quote(symbol)
+        item=next(i for i in engine.dashboard()['items'] if i['symbol']==symbol)
+        self.assertEqual(live['closing'],{k:item[k] for k in live['closing']})
+
+    def test_batch_daily_action_matches_chart_and_rejects_basis_mismatch(self):
+        symbol='sh600000'
+        data=download_live(symbol,self.query,self.now)
+        rows=[dict(data['history'][0],date=(self.now.date()-timedelta(days=i)).isoformat())
+              for i in range(640,0,-1)]
+        rows[-1]['close']=data['previous']
+        engine.CLOSING_HISTORIES[symbol]=rows
+        account=engine.read('account.json')
+        account['cash']=100000
+        server.store('account.json',account)
+        q={k:data[k] for k in ('symbol','price','pct','at','previous')}
+        q['bar']=data['history'][-1]
+        clock=self.enterContext(patch.object(server,'datetime',wraps=datetime))
+        clock.now.return_value=self.now
+        with patch.object(server,'download_quotes',return_value=[q]),patch.object(server,'fresh_quote',side_effect=AssertionError):
+            fast=server.list_quotes([symbol])['quotes'][0]
+        data['history']=rows+[q['bar']]
+        with patch.object(server,'fresh_quote',return_value=data):
+            full=server.live_quote(symbol)
+        self.assertEqual(full['current_action'],fast['current_action'])
+        self.assertTrue(fast['current_action']['temporary'])
+        with patch.object(server,'live_quote',return_value=full) as fallback:
+            q['previous']+=1
+            server.list_quotes([symbol])
+            fallback.assert_called_once_with(symbol)
+
     def test_batch_quote_parser_and_timestamp_validation(self):
         q=self.daily['data']['sh600000']['qt']['sh600000']
         text='v_sh600000="'+'~'.join(q)+'";'
@@ -214,6 +303,7 @@ class LiveTests(FixtureCase):
         with patch('live_quotes.urlopen',return_value=response):
             quotes=download_quotes(['sh600000'],self.now)
         self.assertEqual(quotes[0]['price'],42.5)
+        self.assertEqual(quotes[0]['bar']['volume'],2000)
         self.assertEqual(quotes[0]['pct'],1.19)
         with patch('live_quotes.urlopen',return_value=response):
             self.assertEqual(download_quotes(['sh600000'],self.now-timedelta(days=1)),[])

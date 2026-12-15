@@ -1,5 +1,7 @@
 """Close-based research calculations shared by the dashboard and replay."""
 from combinations import evaluate, matches, lookback, pullback_rule, research_rules
+import intraday
+import industries
 import csv
 import json
 import math
@@ -19,9 +21,17 @@ def action_label(n, qty, bound=True):
     return ('加仓' if qty else '买入') if n>0 else ('清仓' if -n==qty else '减仓') if n<0 else ('持有' if qty else '观察')
 
 
-def read(name):
+def read(name, *, for_update=False):
     value = json.loads((DATA / name).read_text())
     if name == 'account.json':
+        if not intraday.ENABLED and not for_update:
+            hidden=value.pop('intraday',{})
+            for holding in value['stocks'].values():
+                if holding['rule'] in hidden or holding['rule']==intraday.NAME and intraday.NAME not in value['rules']:
+                    holding['rule']=''
+                    holding['bindingPaused']=True
+        if intraday.ENABLED and intraday.NAME not in value['rules']:
+            value.setdefault('intraday',{}).setdefault(intraday.NAME,dict(intraday.DEFAULT))
         value['rules'].setdefault('趋势回踩企稳', pullback_rule())
         for name,rule in research_rules().items():value['rules'].setdefault(name,rule)
     return value
@@ -91,11 +101,115 @@ def signal(rows, rule, *, explain=False):
     return sig
 
 
-def order(sig, price, qty, cash, capital, lot=100):
+def timed_exit(rule,days):
+    limit=rule.get('maxHoldDays')
+    if limit and days>=limit:
+        return dict(stage='exit',fraction=0,reason=f'已达到最长持仓 {limit} 个交易日',timed=True)
+
+
+def market_flags(index,days):
+    """Only the close and trailing average available on each signal date."""
+    if not days:return {}
+    flags={}
+    closes=[r['close'] for r in index]
+    for i in range(days-1,len(index)):
+        flags[index[i]['date']]=closes[i]>fmean(closes[i-days+1:i+1])
+    return flags
+
+
+def daily_decision(rows,rule,qty,cost,held,high,cooldown,market,*,explain=False):
+    price=rows[-1]['close']
+    def exit_signal(reason):
+        return dict(stage='exit',fraction=0,reason=reason,risk=True)
+    missing=''
+    if qty:
+        if cost and cost>0:
+            loss=rule.get('stopLossPct')
+            profit=rule.get('takeProfitPct')
+            if loss and price<=cost*(1-loss/100)+1e-9:
+                return exit_signal(f'较成本 {cost:.2f} 元亏损达到 {loss:g}%，触发固定止损')
+            if profit and price>=cost*(1+profit/100)-1e-9:
+                return exit_signal(f'较成本 {cost:.2f} 元盈利达到 {profit:g}%，触发固定止盈')
+            trail=rule.get('trailPct')
+            if trail and high and high>cost and price<=high*(1-trail/100)+1e-9:
+                return exit_signal(f'从持仓最高收盘 {high:.2f} 元回落达到 {trail:g}%，触发盈利回撤退出')
+        elif any(rule.get(k) for k in ('stopLossPct','takeProfitPct','trailPct')):
+            missing='请核对持仓成本'
+        timed=timed_exit(rule,held or 0)
+        if timed:return timed
+        if (rule.get('maxHoldDays') and held is None) or (rule.get('trailPct') and high is None):
+            missing='请补录或核对本轮首次买入日及对应日线'
+    sig=signal(rows,rule,explain=explain)
+    if sig and (sig.get('stage')=='reduce' or sig.get('fraction')==0):return sig
+    if missing:return dict(stage='unknown',fraction=None,reason=missing)
+    if not qty and cooldown:
+        return dict(stage='hold',fraction=None,blocked=True,reason=f'清仓冷却期，暂缓买入，还需等待 {cooldown} 个交易日')
+    period=rule.get('marketDays')
+    if period and market is not True and sig and sig.get('fraction'):
+        why=f'沪深300未高于 {period} 日均线' if market is False else '缺少同日沪深300行情或均线历史'
+        if qty:
+            # Preserve reductions to a target, while prohibiting any increase.
+            return dict(sig,stage='reduce',blocked=True,reason=why+'，只允许减仓')
+        return dict(stage='hold',fraction=None,blocked=True,reason=why+'，暂缓买入')
+    return sig
+
+
+def holding_signal(rows,rule,holding,index=None):
+    if not rows:return None
+    date=holding.get('buyDate')
+    days=high=None
+    if holding['qty'] and date:
+        if any(r['date']==date for r in rows):
+            closes=[r['close'] for r in rows if r['date']>=date]
+            days=len(closes)
+            high=max(closes)
+        elif date<rows[0]['date'] and len(rows)>=rule.get('maxHoldDays',math.inf):
+            return timed_exit(rule,len(rows))
+    cooldown=0
+    last=holding.get('lastExitDate')
+    if not holding['qty'] and rule.get('cooldownDays') and last:
+        cooldown=max(0,rule['cooldownDays']-sum(r['date']>last for r in rows))
+    market=None
+    if rule.get('marketDays'):
+        day=rows[-1]['date']
+        history=index if index is not None else confirmed_bars('sh000300')
+        recent=[b for b in history if b['date']<=day][-rule['marketDays']:]
+        market=market_flags(recent,rule['marketDays']).get(day)
+    sig=daily_decision(rows,rule,holding['qty'],holding.get('cost'),days,high,cooldown,market,explain=True)
+    if sig and days:sig['heldDays']=days
+    return sig
+
+
+# Monetary minimum in yuan, slippage in percent, remaining rates per 10,000.
+DEFAULT_FEES=dict(commission=3,minimum=5,stamp=5,transfer=.1,slippage=0)
+
+
+def normalize_fees(data):
+    if not isinstance(data,dict) or data.keys()!=DEFAULT_FEES.keys():
+        raise ValueError('请完整填写五项交易费率')
+    for key,value in data.items():
+        upper=10000 if key=='minimum' else 99 if key=='slippage' else 1000
+        if type(value) not in (int,float) or not 0<=value<=upper:
+            raise ValueError(f'费率设置超出范围，请输入 0 至 {upper} 之间的数字')
+    return dict(data)
+
+
+def execution(price,n,rates):
+    fill=price*(1+(1 if n>0 else -1)*rates['slippage']/100)
+    amount=abs(n)*fill
+    commission=max(rates['minimum'],amount*rates['commission']/10000)
+    stamp=amount*rates['stamp']/10000 if n<0 else 0
+    transfer=amount*rates['transfer']/10000
+    return fill,dict(commission=commission,stamp=stamp,transfer=transfer,
+                     fee=commission+stamp+transfer,slippage=abs(n)*abs(fill-price))
+
+
+def order(sig, price, qty, cash, capital, lot=100, rates=None):
+    if sig.get('stage')=='unknown':return None
     if sig.get('stage') == 'hold':
         return 0
     target = int(capital * sig['fraction'] / price / lot) * lot
-    if sig.get('stage') == 'reduce':
+    if sig.get('stage') == 'reduce' and not sig.get('blocked'):
         # Sell the smallest whole-lot amount that respects the cap.
         limit = capital * sig['fraction'] / price
         excess = qty - limit
@@ -104,31 +218,43 @@ def order(sig, price, qty, cash, capital, lot=100):
         return -qty
     if target < qty:
         return -((qty - target) // lot * lot)
-    available = max(0, cash - 5) / (price * 1.001)
-    return min((target - qty) // lot, int(available / lot)) * lot
+    if sig.get('blocked'):return 0
+    rates=rates or DEFAULT_FEES
+    # Both the percentage and the minimum commission must fit in cash.
+    fill=price*(1+rates['slippage']/100)
+    factor=1+rates['transfer']/10000
+    available=max(0,min((cash-rates['minimum'])/factor,cash/(factor+rates['commission']/10000)))/fill
+    return min((target - qty) // lot, int((available+1e-9) / lot)) * lot
 
 
-def replay(rows, rule, capital, lot=100, *, warmup=None):
+def replay(rows, rule, capital, lot=100, *, warmup=None, market=None, rates=None):
+    rates=rates or DEFAULT_FEES
+    costs=dict(commission=0.,stamp=0.,transfer=0.,fee=0.,slippage=0.)
     cash, qty, basis, pending = capital, 0, 0, None
     trades, rounds, curve = [], [], []
     pnl = peak_drawdown = 0
     peak = capital
     window = lookback(rule)
+    held=high=cooldown=0
+    previous=None
+    market=market or {}
     # A funded account starts on the first official open. Earlier closes
     # seed indicators and the pending order only, never equity or positions.
     prefix=[] if warmup is None else warmup[-window:]
     if warmup is not None:
         if len(prefix)<window or prefix[-1]['date']>=rows[0]['date']:
             raise ValueError('区间前预热日线不足或日期重叠')
-        pending=signal(prefix,rule)
+        pending=daily_decision(prefix,rule,0,0,0,0,0,market.get(prefix[-1]['date']))
     history=prefix+rows
     for i, row in enumerate(rows):
         pos=len(prefix)+i
         if pending is not None:
             px = row['open']
-            n = order(pending, px, qty, cash, cash + qty * px, lot)
+            n = order(pending, px, qty, cash, cash + qty * px, lot,rates)
             if n:
-                fee = max(5, abs(n)*px*.0003) + abs(n)*px*(.00051 if n < 0 else .00001)
+                px,parts=execution(px,n,rates)
+                fee=parts['fee']
+                for key in costs:costs[key]+=parts[key]
                 cash -= n*px + fee
                 if n > 0:
                     basis = (basis*qty + px*n + fee)/(qty+n)
@@ -137,14 +263,24 @@ def replay(rows, rule, capital, lot=100, *, warmup=None):
                 qty += n
                 if qty == 0:
                     rounds.append(pnl)
-                    pnl = basis = 0
-                trades.append(dict(date=row['date'], signal=history[pos-1]['date'], qty=n, price=px))
+                    pnl = basis = high = 0
+                    cooldown=rule.get('cooldownDays',0)
+                trade=dict(date=row['date'],signal=history[pos-1]['date'],qty=n,price=px,**{key:round(value,2) for key,value in parts.items()})
+                if pending.get('timed') or pending.get('risk'):trade['reason']=pending['reason']
+                trades.append(trade)
         equity = cash + qty*row['close']
         peak = max(peak, equity)
         peak_drawdown = max(peak_drawdown, 100*(1-equity/peak))
         curve.append(round(equity, 2))
-        pending = signal(history[max(0,pos-window+1):pos+1],rule)
-    return dict(count=len(rounds), win=round(100*sum(v>0 for v in rounds)/len(rounds),1) if rounds else None,
+        held=held+1 if qty else 0
+        previous=pending
+        if qty:high=max(high,row['close'])
+        pending=daily_decision(history[max(0,pos-window+1):pos+1],rule,qty,basis,held,high,cooldown,market.get(row['date']))
+        if cooldown:cooldown-=1
+    gross=100*((equity+costs['fee']+costs['slippage'])/capital-1)
+    return dict(gross=round(gross,2),fees=round(costs['fee'],2),slippage=round(costs['slippage'],2),
+                costs={key:round(value,2) for key,value in costs.items()},feeRates=rates,
+                lastDecision=pending,priorDecision=previous,count=len(rounds), win=round(100*sum(v>0 for v in rounds)/len(rounds),1) if rounds else None,
                 total=round(100*(curve[-1]/capital-1),2), drawdown=round(peak_drawdown,2), trades=trades, curve=curve,
                 begin=rows[0]['date'], end=rows[-1]['date'], days=len(rows), warmup=len(prefix), open_qty=qty)
 
@@ -155,21 +291,32 @@ def confirmed_bars(symbol):
     return recent if recent and (not saved or recent[-1]['date']>=saved[-1]['date']) else saved
 
 
+def position_summary(s,p,rows,acct,cash):
+    prices=[r['close'] for r in rows]; price=prices[-1]; qty=p['qty']
+    rule=acct['rules'].get(p['rule'])
+    sig=holding_signal(rows,rule,p) if rule else None
+    n=order(sig, price, qty, cash, acct['capital'], 200 if s.startswith('sh688') else 100,acct.get('feeRates')) if sig else None
+    action='待监测' if p['rule'] in acct.get('intraday',{}) else action_label(n,qty,bool(rule))
+    if sig and sig.get('stage')=='unknown':action='待核实'
+    return dict(symbol=s,action=action,n=n,sig=sig,date=rows[-1]['date'],rule=p['rule'],
+                qty=qty,price=price,pct=change(prices,1))
+
+
 def dashboard():
     acct,cat,funds = read('account.json'),read('catalog.json'),read('funds.json')
+    industries.cover_catalog(DATA,cat)
     history={s:confirmed_bars(s) if s in acct['stocks'] else bars(s) for s in cat}
     stocks=acct['stocks']
     mv=sum(history[s][-1]['close']*p['qty'] for s,p in stocks.items())
     cash=acct.get('cash',acct['capital']-mv)
     items=[]
     for s,p in stocks.items():
-        rows=history[s]; prices=[r['close'] for r in rows]; price=prices[-1]; qty=p['qty']
+        rows=history[s]
         rule=acct['rules'].get(p['rule'])
-        sig=signal(rows,rule,explain=True) if rule else None
-        n=order(sig, price, qty, cash, acct['capital'], 200 if s.startswith('sh688') else 100) if sig else None
-        action=action_label(n,qty,bool(rule))
-        trades = replay(rows,rule,acct['capital'],200 if s.startswith('sh688') else 100)['trades'] if rule else []
-        items.append(dict(trades=trades,symbol=s,**cat[s],**p,price=price,pct=change(prices,1),history=rows,date=rows[-1]['date'],sig=sig,n=n,action=action,fund=funds.get(s)))
+        summary=position_summary(s,p,rows,acct,cash)
+        market=market_flags(history.get('sh000300',[]),rule.get('marketDays')) if rule else {}
+        trades = replay(rows,rule,acct['capital'],200 if s.startswith('sh688') else 100,market=market,rates=acct.get('feeRates'))['trades'] if rule else []
+        items.append(dict({**cat[s],**p,**summary},trades=trades,history=rows,fund=funds.get(s)))
     idx=history.get('sh000300',[]); end=min((rows[-1]['date'] for rows in history.values() if rows),default='暂无行情')
     idxp=[r['close'] for r in idx if r['date']<=end]; groups={}
     refdates=[r['date'] for r in idx if r['date']<=end][-21:]
@@ -186,4 +333,4 @@ def dashboard():
     for s in ['sh000300','sh000001']:
         rows=history[s];prices=[r['close'] for r in rows]
         indices.append(dict(symbol=s,history=rows,name=cat[s]['name'],price=prices[-1] if prices else None,day=change(prices,1),week=change(prices,5),date=rows[-1]['date'] if rows else '暂无行情',series=prices[-60:]))
-    return dict(account=acct,catalog=cat,items=items,market=read('market.json'),cash=cash,mv=mv,indices=indices,sectors=sorted(sectors,key=lambda x:-x['rel']),sectorDate=end)
+    return dict(feeDefaults=DEFAULT_FEES,account=acct,catalog=cat,items=items,market=read('market.json'),cash=cash,mv=mv,indices=indices,sectors=sorted(sectors,key=lambda x:-x['rel']),sectorDate=end)

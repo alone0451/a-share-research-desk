@@ -70,7 +70,7 @@ class LongHistory(unittest.TestCase):
         self.fetch.side_effect=lambda symbol,history:history[:3]
         b=dict(symbol=self.symbol,days='10y')
         self.assertTrue(server.dispatch('/api/history',b)['short'])
-        with self.assertRaises(ValueError):
+        with patch.object(server,'research_history_fallback',return_value=None),self.assertRaisesRegex(ValueError,'历史区间不足'):
             server.dispatch('/api/compare',b)
 
     def test_imported_basis_replaced_as_whole_without_changing_saved_bars(self):

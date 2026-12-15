@@ -1,6 +1,7 @@
 """LLM drafts are data only, validated against the local strategy language."""
 import json
-from combinations import normalize, METRICS, research_rules, atr, matches
+import intraday
+from combinations import DAILY_LIMITS, normalize, METRICS, research_rules, atr, matches
 
 RESEARCH_SYSTEM='''你是砚台A股研究解释助手。仅使用本次提供的数据和用户问题，先说明数据截至时间、盘中或收盘及是否延迟，再用简洁中文解释结论、触发依据、风险与待核实项。
 本地引擎计算的收盘动作与盘中预估是两个时点，必须分开；盘中以最新价暂代收盘价，不能称为收盘确认。不得自行改写动作、仓位或股数；冲突或缺失须说明，不能猜测。
@@ -13,9 +14,19 @@ DRAFT_SYSTEM='''你是策略规则转换助手，将用户的自然语言需求�
 清仓优先于减仓再入场；未触发维持股数。按收盘判断次日开盘模拟执行；盘中只作预估。不能实现的交易制度、跨标的条件、财报、择时细节和复杂形态要明确标出。若无法完整表达或缺参数，rule可以为null；不要将文章链接当成已读取全文。'''
 
 
+DRAFT_SYSTEM+='\n仅支持日线策略。可选顶层字段maxHoldDays为1至500整数，表示最长持仓交易日。买入日算第1日，加减仓不重置，到期收盘触发清仓，下一交易日开盘模拟卖出。未指定时省略。'
+DRAFT_SYSTEM+='\n可选顶层日线条件仅在用户明确要求时使用。stopLossPct为相对成本固定止损百分比，takeProfitPct为相对成本固定止盈百分比，trailPct为持仓最高收盘高于成本后从最高收盘回撤百分比，以上触发均清仓。marketDays为沪深300须高于其均线的交易日数，仅限制买入和加仓。cooldownDays为清仓后禁止买入的交易日数。取值范围及是否整数为'+json.dumps(DAILY_LIMITS)
+if intraday.ENABLED:DRAFT_SYSTEM+='\n另支持独立的盘中波幅突破模式。拉里波幅规则使用下列完整对象，可修改数值和时刻，不混用combo字段。'+json.dumps(intraday.DEFAULT)+'。minAmount单位亿元，volumePct、gapPct、stopPct、weight为百分数，minDays为交易天数，indexDays为沪深300均线，window为包含昨日的振幅均值天数，rangeDays为波幅平均天数，factor为开盘突破倍数，squeeze为振幅收缩倍数，trail为回落观察倍数，stopRange为波幅止损倍数。T+1起检查盈利开盘、低开退出、波幅或比例止损、冲高后跌破分时均价及到期退出。支持实时提示和独立的1分钟或5分钟历史回测，日线回测不适用。未指定使用模板参数须标明。'
+
+
 def validate_rule(raw,number):
-    if not isinstance(raw,dict) or set(raw)!={'kind','weight','reduced','entry','reduce','exit'} or raw.get('kind')!='combo':
+    if intraday.ENABLED and isinstance(raw,dict) and raw.get('kind')==intraday.DEFAULT['kind']:
+        return intraday.validate(raw,number)
+    if not isinstance(raw,dict) or set(raw)-set(DAILY_LIMITS)!={'kind','weight','reduced','entry','reduce','exit'} or raw.get('kind')!='combo':
         raise ValueError('草稿策略结构不符合组合策略规范')
+    for key,(_,_,integer) in DAILY_LIMITS.items():
+        if key in raw and (type(raw[key]) not in (int,float) or integer and type(raw[key]) is not int):
+            raise ValueError('高级风控参数格式错误')
     for stage in ('entry','reduce','exit'):
         group=raw[stage]
         if not isinstance(group,dict) or set(group)!={'mode','conditions'} or not isinstance(group['conditions'],list):

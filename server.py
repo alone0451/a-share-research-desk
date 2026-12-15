@@ -1,4 +1,12 @@
+import ths_history
+import history_evidence
+import industries
+from trading_calendar import HOLIDAYS, is_open_day, update_calendar
+import wave_replay
+import intraday
 import argparse
+import tempfile
+import zlib
 import hashlib
 import csv
 import errno
@@ -9,22 +17,22 @@ import os
 import re
 import sys
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 import time
 from datetime import datetime
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
-from combinations import normalize, lookback
+from combinations import normalize, lookback, holding_limit
 from strategy_ai import RESEARCH_SYSTEM, parse_draft, draft_messages, validate_rule, rule_evidence
 import model_settings as models
 import engine
 from batch_backtest import BatchJobs
-from feeds import breadth, latest_fund, market_snapshot
+from feeds import latest_fund, market_snapshot
 from fundamentals import SCHEMA as FINANCIAL_SCHEMA, financial_history, financial_view
-from live_quotes import quote_stale, session, download_live, download_quotes, download_fallback
-from market_insight import evidence as market_evidence, news_items, SYSTEM as MARKET_INSIGHT_SYSTEM
+from live_quotes import previous_weekday, quote_stale, session, download_live, download_quotes, download_fallback
+from market_insight import HOLDING_SYSTEM, parse_portfolio, split_insight, evidence as market_evidence, news_items, SYSTEM as MARKET_INSIGHT_SYSTEM
 from engine import DATA, ROOT, bars, dashboard, read, replay, signal, order
 
 lock = threading.RLock()
@@ -41,16 +49,64 @@ quote_lock = threading.Lock()
 batch_jobs = BatchJobs()
 
 
-def list_quotes(symbols, market=False):
+def dashboard_view():
+    state=dashboard()
+    clock=datetime.now(ZoneInfo('Asia/Shanghai'))
+    state['session']=session(clock)
+    state['holidays']=sorted(HOLIDAYS)
+    state['closeUpdate']=close_status()
+    state['industryProgress']=industry_progress(state['account'])
+    state['prices']=[]
+    # Only seed from recent ticks. Never block a page load on a network fetch.
+    if state['session'] in ('trading','lunch'):
+        for item in state['items']:
+            symbol=item['symbol']
+            candidates=[]
+            for cache in (quote_cache,live_cache):
+                entry=cache.get(symbol)
+                if not entry:continue
+                fetched,q=entry
+                if q.get('stale') or quote_stale(datetime.fromisoformat(q['at']),clock):continue
+                if state['session']=='trading' and clock.timestamp()-fetched>15:continue
+                candidates.append(q)
+            if candidates:
+                tick=max(candidates,key=lambda q:q['at'])
+                state['prices'].append({k:tick[k] for k in ('symbol','at','price','pct')})
+    return state
+
+
+def batch_action(q,account,rule,clock):
+    # Use the same daily signal as the chart only when the prior session and
+    # unadjusted quote agree. Never persist the partial candle.
+    if not rule or q['stale'] or not q.get('bar') or 'cash' not in account:return None
+    if session(clock) not in ('trading','lunch'):return None
+    symbol=q['symbol']
+    # Different daily providers report volume in lots or shares.
+    if any(c['metric']=='volume' for k in ('entry','reduce','exit')
+           for c in (rule.get(k) or {}).get('conditions',[])):return None
+    rows=engine.confirmed_bars(symbol)
+    if len(rows)<639 or abs(rows[-1]['close']-q['previous'])>.005:return None
+    if rows[-1]['date']!=previous_weekday(clock.date()).isoformat():return None
+    holding=account['stocks'][symbol]
+    result=dict(q,history=rows[-640:]+[q['bar']],date=q['bar']['date'],is_today=True,session=session(clock))
+    return daily_action(result,account,holding,rule,account['cash'],None)
+
+
+def list_quotes(symbols, market=False, prices_only=False):
     if not isinstance(symbols,list) or len(symbols)>100:
         raise ValueError('每次最多更新100只股票')
     symbols=list(dict.fromkeys(s if market and s in INDEX_CODES else stock_code(s) for s in symbols))
     allowed=INDEX_CODES if market else read('account.json')['stocks']
     if any(s not in allowed for s in symbols):
         raise ValueError('仅更新自选和持仓中的股票')
+    clock=datetime.now(ZoneInfo('Asia/Shanghai'))
+    # During the auction the quote feed can omit the stock or return a partial bar.
+    direct=set()
+    if not market and session(clock)=='preopen':
+        direct={s for s in symbols if allowed[s].get('rule') or local_close(s,clock)}
     with quote_lock:
         now=datetime.now().timestamp()
-        missing=[s for s in symbols if s not in quote_cache or now-quote_cache[s][0]>=8]
+        missing=[s for s in symbols if s not in direct and (s not in quote_cache or now-quote_cache[s][0]>=8)]
         failed=False
         if missing:
             try:
@@ -67,20 +123,22 @@ def list_quotes(symbols, market=False):
         q['stale']=q['stale'] or quote_stale(stamp,clock)
         q['confirmed']=not q['stale'] and stamp.hour>=15
         if q['stale']:q['fetch_message']='报价未更新或时间过早，暂用缓存。'
-    if market:
+    if market or prices_only:
         return dict(quotes=quotes,failed=failed or len(quotes)<len(symbols))
     account=read('account.json')
+    by_symbol={q['symbol']:q for q in quotes if q['symbol'] not in direct}
+    quotes=[by_symbol.get(s,dict(symbol=s,stale=True,at='')) for s in symbols]
     def enrich(q):
         rule=account['rules'].get(account['stocks'].get(q['symbol'],{}).get('rule'))
-        if not rule:
-            return dict(q,current_action=dict(action='待绑定',n=None,temporary=False))
+        if q['symbol'] not in direct and not rule and account['stocks'][q['symbol']]['rule'] not in account.get('intraday',{}):
+            return dict(q,current_action=dict(action='待绑定',n=None,temporary=False)) if q['at'] else None
         try:
-            live=live_quote(q['symbol'])
-            return {k:live.get(k) for k in ('symbol','price','pct','at','stale','confirmed','current_action','fetch_message')}
-        except (OSError,ValueError,TypeError,KeyError):
-            return dict(q,current_action=None,action_failed=True,fetch_message='报价可用，策略行情获取失败。' if not q['stale'] else '报价过期，动作已暂停。')
+            live=batch_action(q,account,rule,clock) or live_quote(q['symbol'])
+            return {k:live.get(k) for k in ('symbol','price','pct','at','stale','confirmed','current_action','fetch_message','signal_message','session')}
+        except (OSError,ValueError,TypeError,KeyError) as exc:
+            return dict(q,current_action=None,action_failed=True,fetch_message=quote_error(exc))
     with ThreadPoolExecutor(max_workers=3) as pool:
-        quotes=list(pool.map(enrich,quotes))
+        quotes=[q for q in pool.map(enrich,quotes) if q]
     return dict(quotes=quotes,failed=failed or len(quotes)<len(symbols))
 
 
@@ -96,64 +154,268 @@ def research_market_snapshot():
     except (OSError,ValueError,TypeError,KeyError,IndexError):return cached,['市场快照刷新失败，沿用原采集时点数据。']
 
 
-def market_insight(use_model=True):
+def insight_period(clock):
+    state=session(clock)
+    day=clock.date()
+    if state=='preopen' or not is_open_day(day):
+        day=previous_weekday(day)
+        state='closed'
+    label={'trading':'盘中解读','lunch':'午间总结','closed':'收盘总结'}[state]
+    half=clock.hour>=13 if state=='trading' else None
+    return (day,label,half)
+
+
+INSIGHT_FILE='market-insight.local.json'
+
+
+def insight_key(cfg,account):
+    held={s:p for s,p in account.get('stocks',{}).items() if p['qty']>0}
+    personal={}
+    if held:
+        personal=dict(held=held,rules={p['rule']:account['rules'].get(p['rule']) for p in held.values()},
+                      capital=account['capital'],cash=account.get('cash'),fees=account.get('feeRates'))
+    return hashlib.sha256(json.dumps([3,cfg,personal],sort_keys=True).encode()).hexdigest()
+
+
+ARCHIVE='closing-insights.local.json'
+
+
+def archive_close(record):
+    period=record.get('period',[])
+    data=record.get('response',{}).get('data')
+    if len(period)!=3 or period[1]!='收盘总结' or not data or not data.get('answer'):return
+    day=period[0]
+    if not re.fullmatch(r'\d{4}-\d\d-\d\d',day) or not is_open_day(datetime.fromisoformat(day).date()):return
+    archive=industries.read_cache(DATA/ARCHIVE)
+    entry={k:data.get(k) for k in ('generated_at','answer','portfolio','snapshot_at')}
+    if archive.get(day)==entry:return
+    archive[day]=entry
+    with tempfile.NamedTemporaryFile(mode='w',dir=DATA,delete=False) as f:
+        json.dump({k:archive[k] for k in sorted(archive,reverse=True)[:30]},f,ensure_ascii=False)
+    os.replace(f.name,DATA/ARCHIVE)
+
+
+def close_history():
+    with lock:
+        personal=models.current().get('holdingInsight') is True
+        archive=industries.read_cache(DATA/ARCHIVE)
+        return [dict(entry,date=day,portfolio=entry.get('portfolio') if personal else None)
+                for day,entry in sorted(archive.items(),reverse=True)]
+
+
+def saved_insight():
+    try:
+        record=json.loads((DATA/INSIGHT_FILE).read_bytes())
+        response=record['response']
+        if (isinstance(record['started'],(float,int)) and isinstance(response,dict)
+                and 'failed' in response and isinstance(response.get('data'),dict)
+                and response['data'].get('answer')):return record
+    except (OSError,ValueError,KeyError,TypeError):pass
+    return {}
+
+
+def remember_insight(record):
+    insight_cache['auto']=record
+    try:
+        with tempfile.NamedTemporaryFile(mode='w',dir=DATA,delete=False) as f:
+            json.dump(record,f,ensure_ascii=False)
+        os.replace(f.name,DATA/INSIGHT_FILE)
+        archive_close(record)
+    except OSError:
+        # Keep the completed answer in memory even with a read-only cache.
+        if 'f' in locals():
+            try:os.unlink(f.name)
+            except OSError:pass
+
+
+def clear_insight(purge=False):
+    if purge:(DATA/ARCHIVE).unlink(missing_ok=True)
+    insight_cache.clear()
+    (DATA/INSIGHT_FILE).unlink(missing_ok=True)
+
+
+def portfolio_evidence(account,market,stamp):
+    symbols=[s for s,p in account['stocks'].items() if p['qty']>0]
+    if not symbols:return None
+    quotes={}
+    for start in range(0,len(symbols),100):
+        try:
+            for q in list_quotes(symbols[start:start+100])['quotes']:
+                if q.get('at') and not q.get('stale') and not quote_stale(datetime.fromisoformat(q['at']),stamp):
+                    quotes[q['symbol']]=q
+        except (OSError,ValueError,KeyError,TypeError,IndexError):pass
+    catalog=industries.cover_catalog(DATA,read('catalog.json'))
+    rows=holding_comparisons(market,symbols)
+    sectors={}
+    values={}
+    for row in rows:
+        symbol=row['symbol']
+        p=account['stocks'][symbol]
+        sector=catalog.get(symbol,{}).get('sector','未分类')
+        row.update(sector=row.get('industry') or sector,cost=p.get('cost'),strategy=p.get('rule'))
+        q=quotes.get(symbol,{})
+        try:history=engine.confirmed_bars(symbol)
+        except (OSError,KeyError,ValueError):history=[]
+        if q.get('price'):
+            row.update(quote_at=q['at'],price=q['price'])
+            action=q.get('current_action')
+            if action:
+                row.update(action=action['action'],signal_type='盘中预估' if action.get('temporary') else '收盘动作',
+                           reason=(action.get('sig') or {}).get('reason'))
+            prices=[r['close'] for r in history if r['date']<q['at'][:10]]
+            prices.append(q['price'])
+            if history and history[-1]['date']<previous_weekday(datetime.fromisoformat(q['at']).date()).isoformat():
+                prices=prices[-1:]
+        elif history:
+            prices=[r['close'] for r in history]
+            row.update(last_close_date=history[-1]['date'],last_close=prices[-1])
+            if p.get('rule') in account['rules'] and 'cash' in account:
+                closing=engine.position_summary(symbol,p,history,account,account['cash'])
+                row.update(action=closing['action'],signal_type='历史收盘动作',reason=(closing['sig'] or {}).get('reason'))
+        else:prices=[]
+        if prices:
+            for n in (20,60):
+                if len(prices)>=n:row['ma'+str(n)]=round(sum(prices[-n:])/n,3)
+            if len(prices)>5:row['change_5d_pct']=round((prices[-1]/prices[-6]-1)*100,2)
+            if p.get('cost',0)>0:row['profit_pct']=round((prices[-1]/p['cost']-1)*100,2)
+            values[symbol]=prices[-1]*p['qty']
+        financial=financial_data(symbol,cached_only=True)
+        if financial:
+            row['financial']=dict(period=financial['latest']['date'],summary=financial['analysis']['summary'],
+                                  stale=financial['stale'])
+    total=account.get('cash',0)+sum(values.values())
+    complete='cash' in account and total>0 and len(values)==len(rows)
+    if complete:
+        for row in rows:
+            weight=values[row['symbol']]*100/total
+            row['weight_pct']=round(weight,2)
+            key=row['sector']
+            sectors[key]=sectors.get(key,0)+weight
+    return dict(positions=rows,sector_pct={k:round(v,2) for k,v in sectors.items()},
+                exposure_pct=round(sum(sectors.values()),2) if complete else None,
+                basis='实际仓位按现金加持仓市值估算，缺报价且没有历史收盘时不计算。无报价时均线、盈亏及仓位截至标注的收盘日。day为快照涨跌幅，gap为相对label的百分点差。')
+
+
+def market_insight(use_model=True, *, automatic=False, retry=False):
     with insight_lock:
-        m,refresh_warnings=research_market_snapshot()
         cfg=models.current()
-        # Config hash invalidates cached interpretations after model changes;
-        # neither credentials nor their hashes are returned to the client.
-        import hashlib
-        fingerprint=hashlib.sha256(json.dumps(cfg,sort_keys=True).encode()).hexdigest()
+        if automatic and not models.auto_insight(cfg):return dict(enabled=False)
+        personal=automatic and cfg.get('holdingInsight') is True
+        account=read('account.json') if personal else {}
+        fingerprint=insight_key(cfg,account)
+        clock=datetime.now(ZoneInfo('Asia/Shanghai'))
+        if automatic:
+            day,label,half=insight_period(clock)
+            period=[day.isoformat(),label,half]
+            prior=insight_cache.get('auto') or saved_insight()
+            if prior.get('config')!=fingerprint:prior={}
+            age=clock.timestamp()-prior.get('started',0)
+            periodic=period[1]=='盘中解读'
+            if (prior.get('period')==period and (not periodic or 0<=age<1800)
+                    and not (retry and prior['response']['failed'])):
+                return dict(prior['response'],cached=True,wait=max(1,1800-age) if periodic else None)
+            try:
+                market,warnings=research_market_snapshot()
+                at=datetime.fromisoformat(market['at'])
+                if at.tzinfo is None:at=at.replace(tzinfo=clock.tzinfo)
+                if warnings or insight_period(at.astimezone(clock.tzinfo))!=(day,label,half):
+                    raise ValueError('当前时段的市场数据尚未就绪')
+                data=generate_insight(cfg,True,market,warnings,phase=label,account=account)
+            except (ValueError,OSError,TypeError,KeyError,IndexError):
+                data=None
+            failed=not data or not data['answer']
+            if failed:data=prior.get('response',{}).get('data')
+            response=dict(enabled=True,data=data,failed=failed,cached=False,wait=1800 if periodic else None)
+            record=dict(config=fingerprint,period=period,started=clock.timestamp(),response=response)
+            with lock:
+                if models.current()!=cfg or (personal and insight_key(cfg,read('account.json'))!=fingerprint):return dict(enabled=False)
+                if failed:insight_cache['auto']=record
+                else:remember_insight(record)
+            return response
+        m,warnings=research_market_snapshot()
         key=(json.dumps(m,sort_keys=True),fingerprint,bool(use_model))
         cached=insight_cache.get('last')
-        if cached and cached[0]==key and datetime.now().timestamp()-cached[1]<300:
+        if cached and cached[0]==key and clock.timestamp()-cached[1]<300:
             return dict(cached[2],cached=True)
-        warnings=list(refresh_warnings)
-        try:
-            news=news_items(query)
-        except (OSError,ValueError,TypeError,KeyError):
-            news=[]
-            warnings.append('近期消息获取失败，不能核实消息驱动因素。')
-        reference=None
-        try:
-            block=query('https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh000300,day,,,640,qfq')['data']['sh000300']
-            reference=block.get('qt',{}).get('sh000300',[None]*31)[30]
-        except (OSError,ValueError,TypeError,KeyError,IndexError):
-            warnings.append('未取得基准报价时间，消息与交易时点关系未核实。')
-        indices=[]
-        saved=read('indices.json') if (DATA/'indices.json').exists() else {}
-        for code in INDEX_CODES:
-            rows=saved.get(code) or (bars(code) if code in ('sh000001','sh000300') else [])
-            if len(rows)>1:
-                indices.append(dict(symbol=code,date=rows[-1]['date'],day=round((rows[-1]['close']/rows[-2]['close']-1)*100,2)))
-        live_indices=[]
-        try:
-            live_indices=download_quotes(list(INDEX_CODES))
-            ref=next((q for q in live_indices if q['symbol']=='sh000300'),None)
-            if ref:reference=datetime.fromisoformat(ref['at']).strftime('%Y%m%d%H%M%S')
-        except (OSError,ValueError,TypeError,KeyError):warnings.append('指数实时报价未更新，以各自日期为准。')
-        context,local=market_evidence(m,indices,news,reference)
-        context['live_indices']=live_indices
-        for i,item in enumerate(context['news'],1):item['id']=i
-        result=dict(mode='本地证据梳理',snapshot_at=m.get('at'),reference_at=context['reference_at'],
-                    generated_at=datetime.now(ZoneInfo('Asia/Shanghai')).isoformat(timespec='seconds'),
-                    local=local,news=context['news'],warnings=warnings,time_note=context['time_note'],answer='',cached=False)
-        if use_model and cfg['enabled']:
-            try:
-                result['answer']=models.chat(cfg,[dict(role='system',content=MARKET_INSIGHT_SYSTEM),dict(role='user',content=json.dumps(context,ensure_ascii=False))])
-                result['mode']='大模型深入解读'
-            except ValueError:
-                result['warnings'].append('大模型调用失败，当前仅展示本地证据梳理，可稍后重试。')
-        elif use_model:
-            result['warnings'].append('尚未配置大模型，当前是本地证据梳理，不是LLM深入解读。')
+        result=generate_insight(cfg,use_model,m,warnings)
         if result['answer'] or not use_model or not cfg['enabled']:
-            insight_cache['last']=(key,datetime.now().timestamp(),result)
+            insight_cache['last']=(key,clock.timestamp(),result)
         return result
+
+
+def generate_insight(cfg,use_model,m,refresh_warnings,phase=None,account=None):
+    warnings=list(refresh_warnings)
+    try:
+        news=news_items(query)
+    except (OSError,ValueError,TypeError,KeyError):
+        news=[]
+        warnings.append('近期消息获取失败，不能核实消息驱动因素。')
+    reference=None
+    try:
+        block=query('https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh000300,day,,,640,qfq')['data']['sh000300']
+        reference=block.get('qt',{}).get('sh000300',[None]*31)[30]
+    except (OSError,ValueError,TypeError,KeyError,IndexError):
+        warnings.append('未取得基准报价时间，消息与交易时点关系未核实。')
+    indices=[]
+    saved=read('indices.json') if (DATA/'indices.json').exists() else {}
+    for code in INDEX_CODES:
+        rows=saved.get(code) or (bars(code) if code in ('sh000001','sh000300') else [])
+        if len(rows)>1:
+            indices.append(dict(symbol=code,date=rows[-1]['date'],day=round((rows[-1]['close']/rows[-2]['close']-1)*100,2)))
+    live_indices=[]
+    try:
+        live_indices=download_quotes(list(INDEX_CODES))
+        ref=next((q for q in live_indices if q['symbol']=='sh000300'),None)
+        if ref:reference=datetime.fromisoformat(ref['at']).strftime('%Y%m%d%H%M%S')
+    except (OSError,ValueError,TypeError,KeyError):warnings.append('指数实时报价未更新，以各自日期为准。')
+    stamp=datetime.fromisoformat(m['at'])
+    if stamp.tzinfo is None:stamp=stamp.replace(tzinfo=ZoneInfo('Asia/Shanghai'))
+    trade_day=insight_period(stamp)[0].isoformat()
+    live_indices=[q for q in live_indices if q.get('at','')[:10]==trade_day]
+    covered={q['symbol'] for q in live_indices}
+    indices=[q for q in indices if q['symbol'] not in covered and q['date']==trade_day and session(stamp) not in ('trading','lunch')]
+    if reference and reference[:8]!=trade_day.replace('-',''):reference=None
+    m=attach_industry(m,datetime.now(ZoneInfo('Asia/Shanghai')),[])
+    context,local=market_evidence(m,indices,news,reference)
+    ext=m.get('industry')
+    if ext and len(ext['rows'])==ext['count']:
+        ranked=sorted(ext['rows'].values(),key=lambda r:-r['flow'])
+        context['industry_flows']=dict(source='同花顺行业统计，净流入单位亿元',at=ext['at'],
+            inflow=[r for r in ranked if r['flow']>0][:5],outflow=[r for r in ranked[::-1] if r['flow']<0][:5])
+    context['live_indices']=live_indices
+    time_note=context.pop('time_note')
+    for i,item in enumerate(context['news'],1):item['id']=i
+    result=dict(mode='本地证据梳理',snapshot_at=m.get('at'),reference_at=context['reference_at'],
+                generated_at=datetime.now(ZoneInfo('Asia/Shanghai')).isoformat(timespec='seconds'),
+                local=local,news=context['news'],warnings=warnings,time_note=time_note,answer='',cached=False)
+    portfolio=None
+    if phase:
+        if account and cfg.get('holdingInsight') is True:
+            portfolio=portfolio_evidence(account,m,stamp)
+            if portfolio:context['portfolio']=portfolio
+            if insight_key(cfg,account)!=insight_key(cfg,read('account.json')):raise ValueError('持仓已变更')
+        context['analysis_period']=phase
+        if models.current()!=cfg:raise ValueError('模型配置已变更')
+    if use_model and cfg['enabled']:
+        try:
+            result['answer']=models.chat(cfg,[dict(role='system',content=MARKET_INSIGHT_SYSTEM+(HOLDING_SYSTEM if portfolio else '')),dict(role='user',content=json.dumps(context,ensure_ascii=False))])
+            if portfolio:
+                symbols={r['symbol'] for r in portfolio['positions']}
+                result['answer'],result['portfolio']=parse_portfolio(result['answer'],symbols)
+                result['portfolio']['names']={r['symbol']:r['name'] for r in portfolio['positions']}
+            result['answer'],result['styles']=split_insight(result['answer'])
+            result['mode']=phase or '大模型深入解读'
+        except ValueError:
+            result['answer']=''
+            result['warnings'].append('大模型调用失败，当前仅展示本地证据梳理，可稍后重试。')
+    elif use_model:
+        result['warnings'].append('尚未配置大模型，当前是本地证据梳理，不是LLM深入解读。')
+    return result
 
 
 def ensure_account_cash():
     with lock:
-        acct=read('account.json')
+        acct=read('account.json',for_update=True)
         if 'cash' not in acct:
             acct['cash']=acct['capital']-sum(engine.confirmed_bars(s)[-1]['close']*p['qty'] for s,p in acct['stocks'].items() if p['qty'])
             store('account.json',acct)
@@ -167,7 +429,158 @@ def quote_error(exc):
     return '行情响应格式异常'
 
 
-def live_quote(symbol):
+# Amount is in yuan. Tencent's day endpoint includes post-market records after 15:00.
+turnovers={}
+index_guard=threading.Lock()
+index_snapshot={}
+
+
+def session_amount(symbol,date):
+    key=(symbol,date)
+    if key in turnovers:return turnovers[key]
+    days=query('https://web.ifzq.gtimg.cn/appstock/app/day/query?code='+symbol)['data'][symbol]['data']
+    for day in days:
+        if day['date']!=date.replace('-',''):continue
+        for raw in day['data']:
+            fields=raw.split()
+            if len(fields)>=4 and fields[0]=='1500':
+                amount=float(fields[3])
+                if math.isfinite(amount) and amount>0:
+                    if len(turnovers)>15000:turnovers.clear()
+                    turnovers[key]=amount
+                    return amount
+    raise ValueError('缺少对应交易日的15:00成交额')
+
+
+def fresh_quote(symbol):
+    try:
+        result=download_live(symbol,query)
+    except (OSError,ValueError,TypeError,KeyError,IndexError) as primary:
+        try:
+            if symbol in INDEX_CODES:
+                raw=query('https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData?symbol='+symbol+'&scale=240&ma=no&datalen=640')
+                rows=[[r['day'],*[r[k] for k in ('open','close','high','low','volume')]] for r in raw]
+            else:
+                rows=sina_adjusted(symbol)
+            result=download_fallback(symbol,rows,query)
+        except (OSError,ValueError,TypeError,KeyError,IndexError) as fallback:
+            raise ValueError('主行情源：'+quote_error(primary)+'；备用行情源：'+quote_error(fallback)) from None
+    return result
+
+
+def wave_daily_index():
+    try:
+        return download_daily('sh000300')[0]
+    except (OSError,ValueError,TypeError,KeyError,IndexError):
+        q=fresh_quote('sh000300')
+        if q['stale']:raise ValueError('沪深300备用行情已过期')
+        return q['history'] if q['confirmed'] else q['history'][:-1]
+
+
+def wave_index():
+    clock=datetime.now(ZoneInfo('Asia/Shanghai'))
+    key=(clock.date(),session(clock))
+    with index_guard:
+        if index_snapshot.get('key')==key and time.monotonic()-index_snapshot['at']<60:
+            return index_snapshot['rows']
+        rows=wave_daily_index()
+        index_snapshot.update(key=key,at=time.monotonic(),rows=rows)
+        return rows
+
+
+def wave_action(q,holding,rule,account):
+    try:
+        index=wave_index()
+        if holding['qty']:
+            calendar={b['date'] for b in index if b['date']<=q['date']}
+            calendar.add(q['date'])
+            info=intraday.position(q,holding,rule,calendar)
+        else:
+            closed=q['confirmed']
+            hist=q['history'] if closed else q['history'][:-1]
+            ref=[b for b in index if b['date']<=q['date'] and (closed or b['date']<q['date'])]
+            if not closed and (not hist or abs(hist[-1]['close']-q['previous'])>.021):
+                raise ValueError('昨日收盘与复权行情未对齐')
+            base,why=intraday.setup(hist,q['name'],ref,rule,lambda day:session_amount(q['symbol'],day))
+            if not base:info=intraday.decision('观察',why)
+            elif closed:info=intraday.decision('入选候选','已通过过滤，下一交易日开盘后计算突破线',**base)
+            else:info=intraday.entry(q,base,rule)
+    except (ValueError,TypeError,KeyError,IndexError,OSError,ArithmeticError) as exc:
+        info=intraday.decision('待核实',str(exc)[:90] if isinstance(exc,ValueError) else '指数、成交额或分时数据暂不可用')
+    n=0
+    if info['action']=='已突破':
+        n=order({'fraction':rule['weight']/100},q['price'],0,account['cash'],account['capital'],
+                200 if q['symbol'].startswith('sh688') else 100,account.get('feeRates'))
+        if n:info['action']='买入'
+        else:info['reason']+='，资金或目标仓位不足一个交易单位'
+    elif info['action']=='清仓':n=-holding['qty']
+    elif info['action'] in ('待核实','待补录','待更新'):n=None
+    action=dict(action=info['action'],n=n,wave=info,date=q['date'],at=q['at'],temporary=not q['confirmed'])
+    q.update(current_action=action,signal_message=info['reason'],levels=info.get('lines',{}))
+    if n:
+        q['marker']=dict(date=q['date'],time=q['at'][11:19],price=q['price'],side='B' if n>0 else 'S',
+                         label=action['action']+'·盘中',temporary=True)
+    return q
+
+
+def monitor_candidates(b):
+    with scan_lock:
+        if not scan_state.get('wave'):raise ValueError('请先进行波幅筛选')
+        rule=scan_state['_rule']
+        base=scan_state.get('end')
+        candidates=list(scan_state.get('_candidates',{}).values())
+    if not b.get('symbols'):return dict(rows=candidates,base=base)
+    requested=b['symbols']
+    if not isinstance(requested,list) or len(requested)>12:raise ValueError('每组最多监测12只')
+    group=[c for c in candidates if c['symbol'] in requested]
+    index=wave_index()
+    if not index or index[-1]['date']!=base:raise ValueError('候选基准已过期，请重新筛选')
+    def check(c):
+        try:
+            q=fresh_quote(c['symbol'])
+            if q['stale'] or q['confirmed'] or q['history'][-2]['date']!=base:
+                raise ValueError('等待下一交易日有效行情')
+            prior=q['history'][-2]
+            if prior['volume']<=0:raise ValueError('昨日成交量缺失')
+            info=intraday.entry(q,dict(c,previousVolume=prior['volume']),rule)
+            return {**c,**info,'price':q['price'],'at':q['at']}
+        except (ValueError,KeyError,IndexError,TypeError,OSError,ArithmeticError):
+            return dict(c,action='待核实',reason='行情未更新或日期不齐')
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return dict(rows=list(pool.map(check,group)),base=base)
+
+
+def daily_live_signal(rows,rule,holding,confirmed):
+    index=None
+    if rule.get('marketDays'):
+        index=engine.confirmed_bars('sh000300') if confirmed else []
+        if not index or index[-1]['date']<rows[-1]['date']:
+            try:
+                quote=live_quote('sh000300')
+                if not quote['stale'] and (not confirmed or quote['confirmed']):
+                    index=quote['history']
+            except (ValueError,OSError,TypeError,KeyError,IndexError):
+                pass
+    return engine.holding_signal(rows,rule,holding,index)
+
+
+def local_close(symbol,clock):
+    if symbol in INDEX_CODES or symbol not in read('account.json')['stocks']:
+        return None
+    rows=engine.confirmed_bars(symbol)
+    if not rows:return None
+    date=rows[-1]['date']
+    stamp=datetime.fromisoformat(date+'T15:00:00+08:00')
+    if quote_stale(stamp,clock):return None
+    prices=[r['close'] for r in rows]
+    return dict(symbol=symbol,name=read('catalog.json')[symbol]['name'],at=stamp.isoformat(),date=date,price=prices[-1],
+                previous=prices[-2] if len(rows)>1 else None,pct=engine.change(prices,1),
+                history=rows,points=[],session=session(clock),stale=False,confirmed=True,
+                is_today=date==clock.date().isoformat(),source='本地收盘日线',
+                minute_message='本地收盘日线不含分时数据。',fetched_at=clock.isoformat(timespec='seconds'))
+
+
+def live_quote(symbol,force=False):
     symbol=symbol if symbol in INDEX_CODES else stock_code(symbol)
     with live_lock:
         mutex=live_symbol_locks.setdefault(symbol,threading.Lock())
@@ -175,24 +588,20 @@ def live_quote(symbol):
         now=datetime.now().timestamp()
         cached=live_cache.get(symbol)
         clock=datetime.now(ZoneInfo('Asia/Shanghai'))
-        if cached and now-cached[0]<8 and session(datetime.fromtimestamp(cached[0],clock.tzinfo))==session(clock):
+        phase=session(clock)
+        snapshot=local_close(symbol,clock) if phase=='preopen' else None
+        if snapshot:
+            result=snapshot
+        elif (not force and phase=='lunch' and cached and not cached[1]['stale']
+              and not quote_stale(datetime.fromisoformat(cached[1]['at']),clock)):
+            result=dict(cached[1],session='lunch')
+        elif not force and cached and now-cached[0]<8 and session(datetime.fromtimestamp(cached[0],clock.tzinfo))==session(clock):
             result=dict(cached[1])
             if quote_stale(datetime.fromisoformat(result['at']),clock):
                 result.update(stale=True,confirmed=False)
         else:
             try:
-                try:
-                    result=download_live(symbol,query)
-                except (OSError,ValueError,TypeError,KeyError,IndexError) as primary:
-                    try:
-                        if symbol in INDEX_CODES:
-                            raw=query('https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData?symbol='+symbol+'&scale=240&ma=no&datalen=640')
-                            rows=[[r['day'],*[r[k] for k in ('open','close','high','low','volume')]] for r in raw]
-                        else:
-                            rows=sina_adjusted(symbol)
-                        result=download_fallback(symbol,rows,query)
-                    except (OSError,ValueError,TypeError,KeyError,IndexError) as fallback:
-                        raise ValueError('主行情源：'+quote_error(primary)+'；备用行情源：'+quote_error(fallback)) from None
+                result=fresh_quote(symbol)
                 if cached and result['at']<cached[1]['at']:
                     raise ValueError('行情时间回退')
                 if len(live_cache)>=64:
@@ -200,9 +609,17 @@ def live_quote(symbol):
                 live_cache[symbol]=(now,result)
             except (OSError,ValueError,TypeError,KeyError,IndexError) as exc:
                 reason=quote_error(exc)
-                if not cached:
-                    raise ValueError('动态行情暂不可用：'+reason) from None
-                result=dict(cached[1],stale=True,confirmed=False,fetch_message='更新失败：'+reason+'；当前为上次成功获取的行情。')
+                result=local_close(symbol,clock) if phase=='closed' else None
+                if not result:
+                    if not cached:
+                        raise ValueError('动态行情暂不可用：'+reason) from None
+                    result=dict(cached[1],stale=True,confirmed=False,fetch_message='更新失败：'+reason+'；当前为上次成功获取的行情。')
+        if result['stale'] and phase=='closed':
+            result=local_close(symbol,clock) or result
+        if result['stale']:
+            result['session']=phase
+            result.setdefault('fetch_message','最近报价为 '+result['at'][:19].replace('T',' ')+
+                    ('，尚未取得有效收盘价。' if phase in ('closed','preopen') else '，与当前交易时段不符或已延迟超过 3 分钟。'))
     account=read('account.json')
     holding=account['stocks'].get(symbol)
     rule=account['rules'].get(holding['rule']) if holding else None
@@ -214,14 +631,33 @@ def live_quote(symbol):
             existing=engine.CLOSING_HISTORIES.get(symbol) or bars(symbol)
             if closed[-1]['date']>=existing[-1]['date']:
                 engine.CLOSING_HISTORIES[symbol]=closed
-    state=dashboard() if holding else None
-    item=next((i for i in state['items'] if i['symbol']==symbol),None) if state else None
-    result['closing']={k:item[k] for k in ('symbol','action','n','sig','date','rule','qty','price','pct')} if item else None
+    wave=account.get('intraday',{}).get(holding['rule']) if holding else None
+    if wave:
+        result.update(closing=None,trades=[],current_action=None)
+        if result['stale']:
+            result['signal_message']='行情过期，波幅监测暂停'
+            return result
+        if 'cash' not in account:account['cash']=dashboard()['cash']
+        return wave_action(dict(result),holding,wave,account)
+    # A tick only needs this position. Replaying all holdings here delays the entire list.
+    item=None
+    if holding:
+        cash=account.get('cash')
+        if cash is None:
+            cash=account['capital']-sum(engine.confirmed_bars(s)[-1]['close']*p['qty']
+                                       for s,p in account['stocks'].items() if p['qty'])
+        item=engine.position_summary(symbol,holding,engine.confirmed_bars(symbol),account,cash)
+    result['closing']=item
     result['trades']=[]  # Historical simulated fills belong to the replay view.
     if symbol in INDEX_CODES:
         result['current_action']=None
         result['signal_message']='指数动态行情'
         return result
+    return daily_action(result,account,holding,rule,cash if holding else None,item)
+
+
+def daily_action(result,account,holding,rule,cash,item):
+    symbol=result['symbol']
     result['current_action']=dict(action='样本不足' if rule else '待绑定',n=None,date=result['date'],temporary=not result['confirmed'])
     if rule and not result['stale']:
         if not result['confirmed'] and (result['session'] not in ('trading','lunch') or not result['is_today']):
@@ -229,15 +665,16 @@ def live_quote(symbol):
             result['signal_message']='尚未取得有效收盘行情，盘中临时提示已隐藏。'
             return result
         result['signal_message']='历史日线不足，暂不生成 B/S 条件提示。'
-        sig=signal(result['history'],rule,explain=True)
+        sig=daily_live_signal(result['history'],rule,holding,result['confirmed'])
         if sig:
-            n=order(sig,result['price'],holding['qty'],state['cash'],account['capital'],200 if symbol.startswith('sh688') else 100)
-            action=engine.action_label(n,holding['qty'])
-            if result['confirmed'] and item:
+            n=order(sig,result['price'],holding['qty'],cash,account['capital'],200 if symbol.startswith('sh688') else 100,account.get('feeRates'))
+            action='待核实' if n is None else engine.action_label(n,holding['qty'])
+            if result['confirmed'] and item and not rule.get('marketDays'):
                 n,action,sig=item['n'],item['action'],item['sig']
             prefix='收盘动作' if result['confirmed'] else '盘中预估'
             result['current_action']=dict(action=action,n=n,sig=sig,date=result['date'],at=result['at'],temporary=not result['confirmed'])
-            if n:
+            if n is None:result['signal_message']=sig['reason']
+            elif n:
                 side='B' if n>0 else 'S'
                 result['marker']=dict(date=result['date'],time=result['at'][11:19],price=result['price'],
                                       side=side,label=action+('·收盘' if result['confirmed'] else '·盘中'),temporary=not result['confirmed'])
@@ -296,7 +733,31 @@ def sina_adjusted(symbol,limit=640):
     return rows
 
 
-def download_daily(symbol):
+def check_daily(rows,previous=None):
+    """Reject corrupt bars and truncated replacements before changing storage."""
+    if len(rows)<30:raise ValueError('未取得完整日线')
+    last=''
+    for row in rows:
+        day=row['date']
+        if len(day)!=10 or datetime.fromisoformat(day).date().isoformat()!=day or day<=last:
+            raise ValueError('日线日期无效、重复或逆序')
+        last=day
+        op,close,high,low,volume=(row[k] for k in ('open','close','high','low','volume'))
+        if not all(map(math.isfinite,(op,close,high,low,volume))) or volume<0:
+            raise ValueError(f'{day} 日线数值或成交量异常')
+        if not (0<low<=min(op,close)<=max(op,close)<=high):
+            raise ValueError(f'{day} 日线高低价异常')
+    if not previous:return
+    if last<previous[-1]['date']:raise ValueError('接口数据早于缓存')
+    # Full refreshes roll a 640-bar window. Never drop a date inside the overlap.
+    if len(rows)<min(len(previous),640):
+        raise ValueError(f'日线数量异常减少（{len(previous)} → {len(rows)}）')
+    available={r['date'] for r in rows}
+    if any(r['date']>=rows[0]['date'] and r['date'] not in available for r in previous):
+        raise ValueError('日线缺少已存交易日')
+
+
+def download_daily(symbol,limit=640):
     if symbol.startswith('bj'):
         url = ('https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=0.'+symbol[2:]+
                '&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56&klt=101&fqt=1&end=20500101&lmt=640')
@@ -309,7 +770,7 @@ def download_daily(symbol):
             name = data.get('name',symbol)
     else:
         try:
-            block=query('https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param='+symbol+',day,,,640,qfq')['data'][symbol]
+            block=query('https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param='+symbol+',day,,,'+str(limit)+',qfq')['data'][symbol]
             raw=block.get('qfqday') or block['day']
         except (OSError,ValueError,TypeError,KeyError,IndexError):
             if symbol in INDEX_CODES:
@@ -320,23 +781,30 @@ def download_daily(symbol):
         name=quote[1] if len(quote)>1 else symbol
     now=datetime.now(ZoneInfo('Asia/Shanghai'))
     rows=[dict(zip(('date','open','close','high','low','volume'), r[:6])) for r in raw if r[0]<now.date().isoformat() or (r[0]==now.date().isoformat() and now.hour>=15)]
-    if len(rows)<30 or any(min(float(r[k]) for k in ('open','close','high','low'))<=0 for r in rows):
-        raise ValueError('未取得完整日线')
     for row in rows:
         for key in ('open','close','high','low','volume'):
             row[key]=float(row[key])
-            if not math.isfinite(row[key]):
-                raise ValueError('日线包含无效数字')
+    check_daily(rows)
     return rows,name
 
 
 def fetch_daily(symbol):
     rows,name=download_daily(symbol)
-    path=DATA/(symbol+'.csv')
-    if path.exists() and rows[-1]['date']<bars(symbol)[-1]['date']:raise ValueError('接口数据早于缓存')
-    buf=io.StringIO();w=csv.DictWriter(buf,fieldnames=rows[0]);w.writeheader();w.writerows(rows)
-    with lock:save(path,buf.getvalue())
+    write_daily(symbol,rows)
     return name
+
+
+def write_daily(symbol,rows):
+    path=DATA/(symbol+'.csv')
+    with lock:
+        previous=bars(symbol) if path.exists() or symbol in INDEX_CODES else []
+        check_daily(rows,previous)
+        confirmed=engine.CLOSING_HISTORIES.get(symbol)
+        if confirmed and rows[-1]['date']<confirmed[-1]['date']:
+            raise ValueError('接口数据早于已确认收盘日')
+        buf=io.StringIO();w=csv.DictWriter(buf,fieldnames=rows[0]);w.writeheader();w.writerows(rows)
+        save(path,buf.getvalue())
+        engine.CLOSING_HISTORIES.pop(symbol,None)
 
 
 def preview(symbol):
@@ -348,7 +816,7 @@ def preview(symbol):
         return {'message': '绑定策略后可查看盘中预警'}
     now = datetime.now(ZoneInfo('Asia/Shanghai'))
     day = now.date().isoformat()
-    if now.weekday() >= 5 or now.strftime('%H:%M') < '09:30':
+    if not is_open_day(now.date()) or now.strftime('%H:%M') < '09:30':
         return {'message': '等待交易时段。操作计划按最近收盘计算。'}
     data = query('https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param='+code+',day,,,640,qfq')['data'][code]
     raw = data.get('qfqday') or data['day']
@@ -356,18 +824,19 @@ def preview(symbol):
     stamp = str(quote[30]) if len(quote) > 30 else ''
     if not re.fullmatch(r'\d{14}', stamp) or stamp[:8] != day.replace('-', '') or raw[-1][0] != day:
         return {'message': '数据源尚无当日有效行情'}
-    rows = [dict(date=r[0], close=float(r[2]), volume=float(r[5])) for r in raw]
+    rows = [dict(date=r[0],close=float(r[2]),high=float(r[3]),low=float(r[4]),volume=float(r[5])) for r in raw]
     price = rows[-1]['close']
     if not math.isfinite(price) or price <= 0 or abs(price-float(quote[3])) > 0.011:
         return {'message': '报价与日线尚未同步'}
     if quote_stale(datetime.strptime(stamp,'%Y%m%d%H%M%S').replace(tzinfo=now.tzinfo),now):
         return {'message':'行情时间过早，暂停预估'}
     confirmed = stamp[8:] >= '150000' and now.hour >= 15
-    sig = signal(rows, rule)
+    sig = daily_live_signal(rows,rule,holding,confirmed)
+    if sig and sig.get('stage')=='unknown':return {'message':sig['reason']}
     if sig is None:
         return {'message': '历史不足，暂无法计算信号'}
     state = dashboard()
-    n = order(sig,price,holding['qty'],state['cash'],account['capital'],200 if code.startswith('sh688') else 100)
+    n = order(sig,price,holding['qty'],state['cash'],account['capital'],200 if code.startswith('sh688') else 100,account.get('feeRates'))
     action = '买入或加仓' if n > 0 else '卖出或减仓' if n < 0 else '维持持仓'
     return {'message': ('收盘确认' if confirmed else '盘中预警（待收盘确认）')+' · '+action+' · 行情 '+day+' '+stamp[8:10]+':'+stamp[10:12], 'confirmed': confirmed}
 
@@ -452,16 +921,26 @@ def initialize(b, account, catalog):
         raise ValueError('请选择清理范围并输入“初始化”')
     if 'stocks' in choices:
         account['stocks'] = {}
+        account.pop('stockOrder',None)
         account['cash'] = account['capital']
     if 'cache' in choices and scan_state.get('status')=='扫描中':
         raise ValueError('请先停止市场扫描再清理缓存')
     store('account.json', account)
+    clear_insight(purge=True)
+    if 'stocks' in choices:
+        for name in (CLOSE_FILE,'industry-map.json','industry-quotes.json'):
+            (DATA/name).unlink(missing_ok=True)
     if 'cache' in choices:
-        keep = set(account['stocks']) | {s for s,v in catalog.items() if v['sector']=='指数'}
+        keep = set(account['stocks']) | set(INDEX_CODES) | {s for s,v in catalog.items() if v['sector']=='指数'}
         store('catalog.json', {s:v for s,v in catalog.items() if s in keep})
         store('funds.json', {s:v for s,v in read('funds.json').items() if s in keep})
-        for cache in (DATA/'daily-cache').glob('*.json'):
-            cache.unlink(missing_ok=True)
+        for folder in ('daily-cache','events-trades'):
+            for cache in (DATA/folder).glob('*.json'):
+                code=cache.stem.split('-',1)[0]
+                if re.fullmatch(r'(sh|sz|bj)\d{6}',code) and code not in keep:
+                    cache.unlink(missing_ok=True)
+        (DATA/'screen-progress.json').unlink(missing_ok=True)
+        scan_state.clear()
         for cache in (DATA/'financial-cache').glob('*.json'):
             if cache.stem not in keep:
                 cache.unlink(missing_ok=True)
@@ -471,11 +950,34 @@ def initialize(b, account, catalog):
     return {'ok': True}
 
 
+def cash_price(symbol):
+    clock=datetime.now(ZoneInfo('Asia/Shanghai'))
+    candidates=[]
+    for cache in (quote_cache,live_cache):
+        entry=cache.get(symbol)
+        if not entry:continue
+        _,q=entry
+        if q.get('stale') or not q.get('at') or not q.get('price'):continue
+        stamp=datetime.fromisoformat(q['at'])
+        if 0<q['price'] and math.isfinite(q['price']) and stamp<=clock and not quote_stale(stamp,clock):
+            candidates.append((stamp,q['price']))
+    return max(candidates)[1] if candidates else engine.confirmed_bars(symbol)[-1]['close']
+
+
 def update(path, b):
-    acct=read('account.json'); cat=read('catalog.json')
+    acct=read('account.json',for_update=True); cat=read('catalog.json')
     if path=='/api/initialize':
         return initialize(b, acct, cat)
-    if path=='/api/watch':
+    if path=='/api/stock-order':
+        order=b['symbols']
+        if order is None:
+            acct.pop('stockOrder',None)
+        elif (not isinstance(order,list) or len(order)!=len(acct['stocks'])
+              or not all(isinstance(s,str) for s in order) or set(order)!=set(acct['stocks'])):
+            raise ValueError('股票列表已变动，请刷新后重新排序')
+        else:
+            acct['stockOrder']=order
+    elif path=='/api/watch':
         symbol=stock_code(b['symbol'])
         if symbol not in acct['stocks']:
             if symbol not in cat:
@@ -489,38 +991,75 @@ def update(path, b):
             if not re.fullmatch(r'(sh(60|68)|sz(00|30)|bj92)\d{4}',s):raise ValueError('请输入沪深北 A 股代码，如 sh600036')
             qty=number(b['qty'],0,1e9,True); cost=number(b['cost'],0,1e7)
             rule=b.get('rule','')
-            if rule and rule not in acct['rules']:raise ValueError('策略不存在')
+            if rule and rule not in acct['rules'] and not (intraday.ENABLED and rule in acct.get('intraday',{})):raise ValueError('策略不存在')
             if s not in cat:
                 ensure_symbol(s, cat)
             if b.get('remove'):
                 if qty or acct['stocks'].get(s,{}).get('qty'):raise ValueError('请先将实际持仓更新为零')
                 acct['stocks'].pop(s,None)
-            else:acct['stocks'][s]=dict(qty=qty,cost=cost,rule=rule)
+            else:
+                old=acct['stocks'].get(s,{}).get('rule')
+                if not rule and not intraday.ENABLED and old in acct.get('intraday',{}) and b.get('keepPaused'):
+                    rule=old
+                position=dict(qty=qty,cost=cost,rule=rule)
+                date=b.get('buyDate',acct['stocks'].get(s,{}).get('buyDate'))
+                if qty and date:
+                    if datetime.strptime(date,'%Y-%m-%d').date().isoformat()!=date or date>datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat():
+                        raise ValueError('买入日期无效或晚于今天')
+                    position['buyDate']=date
+                if not qty:
+                    prior=acct['stocks'].get(s,{})
+                    exited=b.get('lastExitDate',prior.get('lastExitDate'))
+                    if prior.get('qty') and not exited:
+                        exited=datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()
+                    if exited:
+                        if datetime.strptime(exited,'%Y-%m-%d').date().isoformat()!=exited or exited>datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat():
+                            raise ValueError('清仓日期无效或晚于今天')
+                        if prior.get('buyDate') and exited<prior['buyDate']:raise ValueError('清仓日期早于本轮买入日')
+                        position['lastExitDate']=exited
+                acct['stocks'][s]=position
         if capital!=acct['capital'] or 'cash' not in acct:
-            acct['cash']=capital-sum(engine.confirmed_bars(k)[-1]['close']*v['qty'] for k,v in acct['stocks'].items() if v['qty'])
+            acct['cash']=capital-sum(cash_price(k)*v['qty'] for k,v in acct['stocks'].items() if v['qty'])
         elif s and qty!=old_quantities.get(s,0):
-            acct['cash']-=(qty-old_quantities.get(s,0))*engine.confirmed_bars(s)[-1]['close']
+            acct['cash']-=(qty-old_quantities.get(s,0))*cash_price(s)
         acct['capital']=capital
     elif path=='/api/batch-rule':
         symbols=b.get('symbols')
         rule=b.get('rule')
         if not isinstance(symbols,list) or not symbols or any(not isinstance(s,str) or s not in acct['stocks'] for s in symbols):
             raise ValueError('股票列表已变动，请刷新后重试')
-        if not isinstance(rule,str) or (rule and rule not in acct['rules']):
+        if not isinstance(rule,str) or (rule and rule not in acct['rules'] and not (intraday.ENABLED and rule in acct.get('intraday',{}))):
             raise ValueError('策略不存在')
         for s in symbols:
             acct['stocks'][s]['rule']=rule
     elif path=='/api/rule':
         name=str(b['name']).strip()
         if not name or len(name)>32:raise ValueError('策略名称限 1 至 32 字')
+        if name in acct['rules'] and b.get('saveAs'):raise ValueError('请另存为新的策略名称')
+        if b.get('kind')==intraday.DEFAULT['kind']:
+            if not intraday.ENABLED:raise ValueError('当前仅支持日线策略')
+            if name in acct['rules'] or name in acct.get('intraday',{}):raise ValueError('请另存为新的策略名称')
+            acct.setdefault('intraday',{})[name]=intraday.validate({k:v for k,v in b.items() if k!='name'},number)
+            store('account.json',acct)
+            return {'ok':True}
+        if name in acct.get('intraday',{}):raise ValueError('策略名称已使用')
         if b.get('kind')=='combo':
             rule=normalize(b,number)
         else:
             rule=dict(fast=number(b['fast'],2,100,True),slow=number(b['slow'],3,200,True),weight=number(b['weight'],1,100),stop=number(b['stop'],1,80))
+            rule.update(holding_limit(b,number))
             if rule['fast']>=rule['slow']:raise ValueError('短均线必须短于长均线')
         if name in acct['rules'] and rule!=acct['rules'][name] and any(p['rule']==name for p in acct['stocks'].values()):raise ValueError('这套策略已绑定持仓，请另存为新名称')
         acct['rules'][name]=rule
     else:raise ValueError('未知操作')
+    if 'stockOrder' in acct and path in ('/api/account','/api/watch'):
+        stocks=acct['stocks']
+        order=[s for s in acct['stockOrder'] if s in stocks]
+        known=set(order)
+        acct['stockOrder']=order+[s for s in stocks if s not in known]
+    cfg=models.current()
+    if cfg.get('holdingInsight') is True and insight_key(cfg,read('account.json'))!=insight_key(cfg,acct):
+        clear_insight()
     store('account.json',acct)
     return {'ok':True}
 
@@ -535,15 +1074,16 @@ def generate_strategy(b):
 
 def test_strategy_draft(b):
     rule=validate_rule(b.get('rule'),number)
+    if rule['kind']==intraday.DEFAULT['kind']:raise ValueError('盘中策略需要历史分钟数据，暂不支持日线回测')
     symbol=stock_code(b.get('symbol',''))
     account=read('account.json')
     if symbol not in account['stocks']:raise ValueError('请选择已添加的股票进行草稿回测')
     period=period_value(b.get('days','2y'))
     history,count,short=period_history(symbol,bars(symbol),period,lookback(rule))
-    report=formal_replay(history,count,rule,account['capital'],200 if symbol.startswith('sh688') else 100)
+    idx,warning=replay_calendar(history[-count:],period,rule.get('marketDays',0),symbol)
+    report=formal_replay(history,count,rule,account['capital'],200 if symbol.startswith('sh688') else 100,list(idx.values()),account.get('feeRates'))
     start=history[-count]['open'];end=history[-1]['close']
-    _,warning=replay_calendar(history[-count:],period)
-    return {**{k:report[k] for k in ('total','drawdown','count','win','begin','end','days','holdout')},
+    return {**{k:report[k] for k in ('total','gross','fees','slippage','drawdown','count','win','begin','end','days','holdout')},
             'buy_hold':round((end/start-1)*100,2),'calendar_warning':warning,'benchmark_note':'本股区间首日开盘至末日收盘价格涨跌，未计交易费用','short':short}
 
 
@@ -551,7 +1091,7 @@ def stock_research_context(state,item):
     rule=state['account']['rules'].get(item['rule'])
     context={k:v for k,v in item.items() if k not in ('history','trades')}
     context.update(generated_at=datetime.now(ZoneInfo('Asia/Shanghai')).isoformat(timespec='seconds'),
-                   bound_rule=rule,position_rule_meaning='weight为入场后目标仓位；reduced为减仓后仓位上限，均非买卖比例。n为增减股数，qty+n为计划调整后股数；不会自动成交。',closing_action={k:item[k] for k in ('date','price','sig','action','n')},warnings=[])
+                   bound_rule=rule or state['account'].get('intraday',{}).get(item['rule']),position_rule_meaning='weight为入场后目标仓位；reduced为减仓后仓位上限，均非买卖比例。n为增减股数，qty+n为计划调整后股数；不会自动成交。',closing_action={k:item[k] for k in ('date','price','sig','action','n')},warnings=[])
     try:
         live=live_quote(item['symbol'])
         context['live']={k:live.get(k) for k in ('at','price','pct','source','stale','confirmed','session','current_action','fetch_message')}
@@ -593,7 +1133,7 @@ def analyze(b):
         context={
             '页面':'设置',
             '模型配置':'选择接口预设，填写基础地址、模型 ID 和密钥。本机接口支持 HTTP，也可免密钥。测试连接只发送测试文本，保存后启用新配置。',
-            '策略管理':'可查看规则、新建组合策略或使用组合策略作为模板另存。回测和信号由本机规则计算。',
+            '策略管理':'可查看规则、新建组合策略或使用任意日线策略作为模板另存。回测和信号由本机规则计算。',
             '数据初始化':'可分别清空持仓、自选和绑定，或清理闲置行情、财报及全市场回测缓存。保留总资产、策略、模型配置和基准指数。',
             '提示':'无法查看用户配置或代替用户执行操作。不要索取密钥。'}
     elif page=='screen':
@@ -603,19 +1143,24 @@ def analyze(b):
         filters={k:b.get('filters',{}).get(k) for k in fields}
         with scan_lock:
             snapshot=dict(scan_state)
+            candidates=list(scan_state.get('_candidates',{}).values())[:10]
         params={k:snapshot.get(k) for k in fields} if snapshot else filters
         context=dict(周期单位='y 为自然年，m 为自然月，数字为交易日',榜单=title,页面筛选=filters,策略规则=read('account.json')['rules'].get(params['rule']),
                      扫描={k:snapshot[k] for k in (*fields,'status','begin','end','effectiveDays','valid','total','done','failed','short') if k in snapshot},
                      榜单数据=snapshot.get(mode,[])[:10],
                      说明='收益、最大回撤和胜率单位为百分比。新增入场表示前一日未满足而本次收盘满足入场条件。未完成时仅有部分排名。页面筛选如有变化，以扫描参数为准。')
         summary=f"{title} · {params['rule']} · {params['days']} · {snapshot.get('status','尚未扫描')}，当前榜单 {len(context['榜单数据'])} 只。"
+        if snapshot.get('wave'):
+            context=dict(策略规则=snapshot['_rule'],扫描=context['扫描'],候选样本=candidates,
+                         说明='仅按收盘数据过滤，未核实盘中突破，无历史成交或收益。',过滤说明=snapshot.get('filterNote'))
+            summary=f"{params['rule']} · {snapshot['status']}，入选 {snapshot.get('matched',0)} 只。"+snapshot.get('filterNote','')
     elif page=='market':
         m=read('overview.json') if (DATA/'overview.json').exists() else {}
         refresh_warnings=[]
         if cfg['enabled']:
             try:m,refresh_warnings=research_market_snapshot()
             except (OSError,ValueError,TypeError,KeyError):refresh_warnings=['市场快照未更新，使用缓存。']
-        context={k:v for k,v in m.items() if k not in ('stocks','boards')}
+        context={k:v for k,v in m.items() if k not in ('stocks','boards','moves')}
         boards=m.get('boards',[])
         context.update(leaders=boards[:5],laggards=boards[-5:],warnings=refresh_warnings)
         if cfg['enabled']:
@@ -626,12 +1171,31 @@ def analyze(b):
         summary+=(f" 沪深300截至 {d['indices'][0]['date']} 近五日涨跌 {context['hs300Week']}%。"
                   if context['hs300Week'] is not None else ' 请先更新指数行情。')
     elif page=='strategy':
-        context={'rules':d['account']['rules'],'result':b.get('result')}
+        report=b.get('result')
+        context={'rules':d['account']['rules'],'result':report}
         summary='回测以收盘数据判断目标仓位，次日开盘模拟调整。胜率只统计已经完全平仓的交易周期。'
+        if b.get('batchId'):
+            symbol=stock_code(b['symbol'])
+            account,_,index,days=batch_replay_data(b['batchId'],symbol,period_value(b['days']))
+            selected=b.get('rule')
+            if selected not in account['rules'] or not isinstance(report,dict):
+                raise ValueError('请选择批量快照中的有效策略后再提问')
+            context=dict(source='批量回测快照，按原任务规则和费率解读',symbol=symbol,
+                         begin=index[-days]['date'],end=index[-1]['date'],rules={selected:account['rules'][selected]},
+                         result=dict(report,feeRates=account.get('feeRates') or engine.DEFAULT_FEES))
+            summary='当前解读基于批量回测快照。'+summary
+        elif isinstance(report,dict) and report.get('step') in (1,5):
+            context['rules']=d['account'].get('intraday',{})
+            summary='分钟回测仅覆盖实际连续数据。按分钟线收盘确认突破、下一根开盘模拟买入，T+1 起检查退出。'
+        elif isinstance(report,dict) and b.get('rule') and isinstance(b.get('ruleConfig'),dict):
+            context['rules']={b['rule']:b['ruleConfig']}
     elif item:
         context=stock_research_context(d,item) if cfg['enabled'] else {k:v for k,v in item.items() if k not in ('history','trades')}
         summary=f"{item['name']}截至 {item['date']} 收于 {item['price']} 元，持仓 {item['qty']} 股。"
-        summary+=f"已绑定{item['rule']}，规则动作是{item['action']}，建议变动 {item['n']} 股。" if item['rule'] else '尚未绑定策略，可先在单股复盘页回测，再为这只股票设置规则。'
+        if item['rule'] in d['account'].get('intraday',{}):
+            signal=context.get('live',{}).get('current_action') or {}
+            summary+=f"已绑定{item['rule']}，{signal.get('action','请查看盘中监测')}。"
+        else:summary+=f"已绑定{item['rule']}，规则动作是{item['action']}，建议变动 {item['n']} 股。" if item['rule'] else '尚未绑定策略，可先在单股复盘页回测，再为这只股票设置规则。'
         financial=financial_data(item['symbol'],cached_only=True)
         if financial:
             context['financialAnalysis']={k:financial[k] for k in ('latest','analysis','warnings','fetched_at','sources','scope','stale')}
@@ -651,15 +1215,267 @@ scan_state = {}
 stop_scan = threading.Event()
 
 
+refresh_lock=threading.Lock()
+refresh_jobs={}
+
+
+def shared_refresh(key,work):
+    # Concurrent tabs share one in-flight fetch, including its failure.
+    with refresh_lock:
+        job=refresh_jobs.get(key)
+        start=job is None
+        if start:
+            job=refresh_jobs[key]=Future()
+    if not start:return job.result()
+    try:
+        result=work()
+        job.set_result(result)
+        return result
+    except BaseException as exc:
+        job.set_exception(exc)
+        raise
+    finally:
+        with refresh_lock:refresh_jobs.pop(key,None)
+
+
 def snapshot(force=False):
-    path = DATA/'overview.json'
-    if force or not path.exists():
-        overview = market_snapshot(query)
-        with lock:
-            store('overview.json',overview)
-    else:
-        overview = read('overview.json')
-    return overview
+    path=DATA/'overview.json'
+    if not force and path.exists():return read(path.name)
+    def fetch():
+        overview=market_snapshot(query)
+        with lock:store(path.name,overview)
+        return overview
+    return shared_refresh('overview',fetch)
+
+
+def holding_comparisons(data,held):
+    if not held:return []
+    ext=data.get('industry',{})
+    catalog=read('catalog.json')
+    mapped=industries.sector_map(DATA)
+    sectors={b['name']:b['day'] for b in data.get('boards',[])}
+    sizes={b['name']:b['day'] for b in data.get('sizes',[])}
+    aliases={'家用电器':'家电行业','银行':'金融行业','非银金融':'金融行业','医药生物':'生物制药','食品饮料':'食品行业'}
+    rows=[]
+    for symbol in held:
+        stock=catalog.get(symbol,{})
+        sector=stock.get('sector')
+        day,size=data.get('moves',{}).get(symbol,(None,None))
+        row=dict(symbol=symbol,name=stock.get('name') or data['stocks'].get(symbol) or symbol,day=day,size=size)
+        if day is not None:
+            name=mapped.get(symbol) or ext.get('groups',{}).get(symbol)
+            board=ext.get('rows',{}).get(name)
+            if board:
+                label,base=name+'（同花顺）',board['day']
+                row.update(industry=name,industry_pct=base,flow_yi=board['flow'],flow_at=ext['at'])
+            elif sector in sectors:
+                label,base=sector if sector.endswith('行业') else sector+'行业',sectors[sector]
+            elif data.get('boardSource')!='同花顺' and aliases.get(sector) in sectors:
+                group=aliases[sector]
+                label,base=group,sectors[group]
+                if sector!='家用电器':
+                    row['proxy']=True
+                    label+='（宽行业参考）'
+            elif size in sizes:
+                label,base=size+'股',sizes[size]
+            else:
+                label,base='市场中位数',data.get('median')
+            if base is not None:row.update(label=label,gap=round(day-base,2))
+        rows.append(row)
+    return rows
+
+
+def overview_data(manual=False,auto=False):
+    data=snapshot(manual)
+    cfg=models.current()
+    enabled=models.auto_insight(cfg)
+    held=[s for s,v in read('account.json')['stocks'].items() if v['qty']>0] if enabled else []
+    legacy=bool(held and 'moves' not in data and data.get('sizes'))
+    if (auto or legacy) and not manual:
+        now=datetime.now(ZoneInfo('Asia/Shanghai'))
+        try:
+            at=datetime.fromisoformat(data['at'])
+            if at.tzinfo is None:at=at.replace(tzinfo=now.tzinfo)
+            age=(now-at).total_seconds()
+            due=legacy or age>=180 or age< -60 or session(at)!=session(now)
+        except (KeyError,ValueError,TypeError):
+            due=True
+        if due:
+            try:data=snapshot(True)
+            except (OSError,ValueError,TypeError,KeyError,IndexError):
+                data=dict(data,stale=True)
+    clock=datetime.now(ZoneInfo('Asia/Shanghai'))
+    data=attach_industry(data,clock,list(read('account.json')['stocks']),True)
+    result=dict(data)
+    ext=result.pop('industry',{})
+    if ext:
+        result['flows']=list(ext['rows'].values())
+        result['flowTotal']=ext['count']
+        result['flowAt']=ext['at']
+    result['flowPending']=industries.gate.locked()
+    result['flowChecked']=bool(ext.get('done'))
+    result['coverage']=len(result.pop('stocks'))
+    result.pop('moves',None)
+    result['autoInsight']=enabled
+    result['holdingInsight']=enabled and cfg.get('holdingInsight') is True
+    result['holdings']=holding_comparisons(data,held)
+    return result
+
+
+CLOSE_FILE='close-update.local.json'
+online=False
+industry_attempt={}
+
+
+def industry_progress(account):
+    symbols=set(account['stocks'])
+    return dict(total=len(symbols),matched=len(symbols.intersection(industries.sector_map(DATA))))
+
+
+def close_status():
+    return industries.read_cache(DATA/CLOSE_FILE)
+
+
+def update_tail(symbol,target):
+    try:
+        old=bars(symbol)
+    except (OSError,ValueError,KeyError):old=[]
+    if old and old[-1]['date']>=target:return True
+    if len(old)>=30 and not symbol.startswith('bj'):
+        try:
+            recent,_=download_daily(symbol,limit=40)
+            check_daily(recent)
+            overlap={r['date']:r for r in recent}
+            if (recent[-1]['date']==target and all(r['date'] in overlap and
+                    all(abs(overlap[r['date']][key]-r[key])<.0001 for key in ('open','close','high','low','volume'))
+                    for r in old[-3:])):
+                rows=old+[r for r in recent if r['date']>old[-1]['date']]
+                if all(a['date']<b['date'] for a,b in zip(rows,rows[1:])):
+                    write_daily(symbol,rows[-max(640,len(old)):])
+                    return True
+        except industries.ERRORS:pass
+    if not refresh_one(symbol):return False
+    return bars(symbol)[-1]['date']==target
+
+
+def run_close(clock,catch_up=False):
+    if is_open_day(clock.date()) and clock.strftime('%H:%M')>='15:10':
+        target=clock.date().isoformat()
+    elif catch_up and (not is_open_day(clock.date()) or clock.hour<15):
+        target=previous_weekday(clock.date()).isoformat()
+    else:return
+    with maintenance:
+        symbols=list(read('account.json')['stocks'])
+        if not symbols:return
+        daily=symbols+['sh000001','sh000300']
+        state=close_status()
+        if state.get('date')!=target:
+            state=dict(date=target,attempts=0,reports=[],complete=[])
+        if state.get('status')=='已完成':state['attempts']=0
+        if state['attempts']>=3 or clock.timestamp()<state.get('next',0):return
+        pending=[s for s in daily if s not in state['complete']]
+        funds=[s for s in symbols if s not in state['reports']]
+        if not pending and not funds:return
+        def safe(fn,s):
+            try:return fn(s)
+            except industries.ERRORS:return False
+        def daily_task(s):return update_tail(s,target)
+        def report_task(s):
+            path=DATA/'financial-cache'/(s+'.json')
+            if path.exists() and datetime.fromtimestamp(path.stat().st_mtime,clock.tzinfo).date().isoformat()>=target:
+                view=financial_data(s,cached_only=True)
+                if view and not view['stale']:return True
+            return refresh_fund(s)
+        state.update(status='更新中',total=len(daily)+len(symbols))
+        store(CLOSE_FILE,state)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for tasks,key,fn in [(pending,'complete',daily_task),(funds,'reports',report_task)]:
+                results=list(pool.map(lambda s:safe(fn,s),tasks))
+                state[key].extend(s for s,ok in zip(tasks,results) if ok)
+        missing=[s for s in daily if s not in state['complete']]
+        missing_reports=[s for s in symbols if s not in state['reports']]
+        state['attempts']+=1
+        failed=bool(missing or missing_reports)
+        state.update(status='待重试' if failed and state['attempts']<3 else '部分失败' if failed else '已完成',
+                     missing=missing,missingReports=missing_reports,updated=clock.isoformat(),
+                     next=clock.timestamp()+900 if failed else 0)
+        store(CLOSE_FILE,state)
+
+
+def industry_period(clock):
+    day,label,half=insight_period(clock)
+    return f'{day}/{label}/{half}'
+
+
+def industry_data(clock,symbols,refresh=False):
+    period=industry_period(clock)
+    data=industries.read_cache(DATA/'industry-quotes.json')
+    try:
+        age=clock.timestamp()-datetime.fromisoformat(data['at']).timestamp()
+        expected=max(90,len(industries.read_cache(DATA/'industry-directory.json')))
+        if data['period']!=period or age< -60 or data.get('count',0)<expected:data={}
+    except industries.ERRORS:data={}
+    live=session(clock)=='trading'
+    key=(period,tuple(sorted(symbols)))
+    due=not data or data.get('requested')!=sorted(symbols) or (live and age>=1800) or (not data.get('done') and age>120)
+    if (data and not live and (data.get('unmapped') or len(data.get('rows',{}))<data.get('count',0))
+            and not data.get('restricted') and data.get('attempts',1)<3 and age>=900):
+        due=True
+    if online and refresh and due and clock.timestamp()-industry_attempt.get(key,0)>180:
+        industry_attempt.clear()
+        industry_attempt[key]=clock.timestamp()
+        industries.request_refresh(DATA,symbols,period)
+    if live and data and age>2100:return {}
+    return data
+
+
+def attach_industry(m,clock,symbols,refresh=False):
+    ext=industry_data(clock,symbols,refresh)
+    rows=ext.get('rows',{})
+    if not rows or industry_period(clock)!=ext['period']:return m
+    if industry_period(datetime.fromisoformat(m['at']))!=ext['period']:return m
+    result=dict(m,industry=ext)
+    if len(rows)==ext['count']:
+        result['boards']=sorted(rows.values(),key=lambda x:-x['day'])
+        result['boardSource']='同花顺'
+    return result
+
+
+def service_tasks():
+    with lock:
+        try:archive_close(saved_insight())
+        except (OSError,ValueError,TypeError):pass
+    checked=None
+    while True:
+        clock=datetime.now(ZoneInfo('Asia/Shanghai'))
+        try:
+            if checked!=clock.date():
+                checked=clock.date()
+                try:update_calendar(DATA,clock.date())
+                except industries.ERRORS:pass
+            run_close(clock,catch_up=True)
+            account=read('account.json')
+            symbols=list(account['stocks'])
+            if symbols and not industries.gate.locked() and (
+                    session(clock)=='closed' and clock.hour>=15 and is_open_day(clock.date())
+                    or industry_progress(account)['matched']<len(symbols)):
+                industry_data(clock,symbols,True)
+        except Exception as exc:
+            print('收盘任务未完成',type(exc).__name__,flush=True)
+        time.sleep(60)
+
+
+def refresh_stocks():
+    with maintenance:
+        stocks=list(read('account.json')['stocks'])
+        symbols=stocks+['sh000001','sh000300']
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            failed=[s for s,ok in zip(symbols,pool.map(refresh_one,symbols)) if not ok]
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            financial=sum(pool.map(refresh_fund,stocks))
+        message=f'日线更新 {len(symbols)-len(failed)}/{len(symbols)}（含两个基准指数），财报更新 {financial}/{len(stocks)}。'
+        if failed:message+='日线更新失败，保留原数据：'+'、'.join(failed[:5])+('等' if len(failed)>5 else '')
+        return {'message':message}
 
 
 PERIODS={'6m':6,'1y':12,'2y':24,'3y':36,'5y':60,'10y':120}
@@ -719,27 +1535,64 @@ def recent_digest(rows):
     return hashlib.sha256(json.dumps(rows,sort_keys=True,separators=(',',':')).encode()).hexdigest()
 
 
-def research_history_fallback(symbol,original,sufficient,cancel=None):
+def history_error(exc):
+    if getattr(exc,'code',None):return f'返回 HTTP {exc.code}'
+    if isinstance(exc,TimeoutError):return '请求超时'
+    return '连接失败' if isinstance(exc,OSError) else '数据校验失败'
+
+
+class HistoryNotes(list):
+    def __init__(self):
+        super().__init__()
+        self.invalid_price=False
+        self.inconclusive=False
+
+
+def save_research_cache(path,series,original,source):
+    # Compare again under the writer lock: another job may have extended it.
+    with lock:
+        digest=recent_digest(original)
+        end=original[-1]['date']
+        try:
+            old=json.loads(path.read_bytes())
+            previous=old['history']
+            if old['end']>end or (previous and (previous[0]['date']<series[0]['date'] or len(previous)>len(series))):
+                if old['end']==end and old['recent']==digest and previous[-1]['date']==end:
+                    return previous
+                return series
+        except (OSError,ValueError,TypeError,IndexError,KeyError):pass
+        path.parent.mkdir(exist_ok=True)
+        save(path,json.dumps(dict(source=source,basis='整段前复权，未跨源拼接',end=end,recent=digest,history=series),separators=(',',':')))
+    return series
+
+
+def research_history_fallback(symbol,original,sufficient,cancel=None,notes=None):
     """Replace the complete research series; never splice adjustment providers."""
     end=original[-1]['date'];cache=DATA/'daily-cache'/(symbol+'-research.json')
     def valid(rows):
         return bool(rows and rows[-1]['date']==end and abs(rows[-1]['close']-original[-1]['close'])<=.021)
+    best=None;source=None
     try:
         saved=json.loads(cache.read_bytes())
-        if saved.get('end')==end and saved.get('recent')==recent_digest(original) and valid(saved['history']) and sufficient(saved['history']):return saved['history']
+        if saved.get('end')==end and saved.get('recent')==recent_digest(original) and valid(saved['history']):
+            if sufficient(saved['history']):return saved['history']
     except (OSError,ValueError,TypeError,KeyError,IndexError):pass
-    best=None;source=None
-    for provider in ('sina','eastmoney'):
+    sources={'sina':'新浪','eastmoney':'东方财富'}
+    if notes is not None and symbol.startswith(('sh','sz')) and symbol not in INDEX_CODES:
+        sources['ths']='同花顺'
+    for provider,label in sources.items():
         if cancel and cancel.is_set():break
         try:
             if provider=='sina':
                 # Sina rejects datalen above its supported limit; 1970 covers ~8 years.
                 raw=sina_adjusted(symbol,1970)
+            elif provider=='ths':
+                raw=ths_history.adjusted(symbol)
             else:
                 secid=('1.' if symbol.startswith('sh') else '0.')+symbol[2:]
                 data=query('https://push2his.eastmoney.com/api/qt/stock/kline/get?secid='+secid+'&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56&klt=101&fqt=1&end='+end.replace('-','')+'&lmt=4000')['data']
                 raw=[line.split(',') for line in data['klines']]
-            rows=[];last=''
+            rows=[];last='';boundary=None
             for r in raw:
                 date=r[0];datetime.fromisoformat(date)
                 if date> end:continue
@@ -748,23 +1601,41 @@ def research_history_fallback(symbol,original,sufficient,cancel=None):
                 vals=list(map(float,r[1:6]))
                 if len(vals)!=5 or not all(map(math.isfinite,vals)) or vals[4]<0:raise ValueError('备用历史含无效数字')
                 if min(vals[:4])<=0:
+                    boundary=date
                     rows=[]  # Preserve only the positive contiguous suffix.
                     continue
                 if vals[2]<max(vals[0],vals[1]) or vals[3]>min(vals[0],vals[1]):raise ValueError('备用历史高低价异常')
                 if provider=='eastmoney':vals[4]*=100
                 rows.append(dict(date=date,**dict(zip(('open','close','high','low','volume'),vals))))
-            if not valid(rows):continue
+            if notes is not None and boundary:
+                notes.append(f'{label} {boundary} 前复权价格出现零或负值，只能使用之后的连续日线')
+            if not valid(rows):
+                if isinstance(notes,HistoryNotes):notes.inconclusive=True
+                if notes is not None:
+                    notes.append(label+('无有效日线' if not rows else '仅更新至 '+rows[-1]['date'] if rows[-1]['date']!=end else '末日收盘价不一致'))
+                continue
+            if provider=='ths' and (len(rows)<3 or any(a['date']!=b['date'] or abs(a['close']-b['close'])>.021
+                                                    for a,b in zip(rows[-3:],original[-3:]))):
+                if isinstance(notes,HistoryNotes):notes.inconclusive=True
+                notes.append('同花顺最近三个交易日与本地行情不一致')
+                continue
+            if sufficient(rows):
+                best,source=rows,provider
+                break
+            if isinstance(notes,HistoryNotes) and boundary:notes.invalid_price=True
             if best is None or len(rows)>len(best):best,source=rows,provider
-            if sufficient(rows):break
-        except (OSError,ValueError,TypeError,KeyError,IndexError):continue
+            if notes is not None and not boundary:notes.append(f'{label}仅提供 {len(rows)} 根有效日线')
+        except (OSError,ValueError,TypeError,KeyError,IndexError,OverflowError,AttributeError) as exc:
+            if isinstance(notes,HistoryNotes):notes.inconclusive=True
+            if notes is not None:notes.append(label+history_error(exc))
+            continue
     if best:
-        with lock:
-            cache.parent.mkdir(exist_ok=True)
-            save(cache,json.dumps(dict(source=source,basis='整段前复权，未跨源拼接',end=end,recent=recent_digest(original),history=best),separators=(',',':')))
-    return best
+        stored=save_research_cache(cache,best,original,source)
+        return best if sufficient(best) and not sufficient(stored) else stored
+    return None
 
 
-def with_prior_bars(symbol,history,required,cutoff=None,cancel=None,_refresh=True,strict=False):
+def with_prior_bars(symbol,history,required,cutoff=None,cancel=None,_refresh=True,strict=False,notes=None):
     """Fetch older pages only. With a cutoff, required counts pre-period bars."""
     def sufficient(rows):
         if cutoff is None:
@@ -789,15 +1660,17 @@ def with_prior_bars(symbol,history,required,cutoff=None,cancel=None,_refresh=Tru
             joined=join_history(candidate,original)
             if joined and sufficient(joined):
                 if candidate[-1]['date']<original[-1]['date']:
-                    with lock:
-                        save(research_cache,json.dumps(dict(saved,end=joined[-1]['date'],recent=recent_digest(original),history=joined),separators=(',',':')))
+                    save_research_cache(research_cache,joined,original,saved.get('source'))
                 return joined
             if saved.get('end')==original[-1]['date'] and saved.get('recent')==recent_digest(original) and sufficient(candidate):
                 return candidate
     except (OSError,ValueError,TypeError,KeyError,IndexError):pass
     cached_length=len(history)
+    listed=history_evidence.records(DATA,'listing',False).get(symbol[2:]) if notes is not None else None
+    source='新浪' if symbol.startswith('bj') else '腾讯'
     fetch_failed=False
     for _ in range(6):
+        if listed==history[0]['date']:return history
         if sufficient(history) or (cancel and cancel.is_set()):
             break
         try:
@@ -817,18 +1690,22 @@ def with_prior_bars(symbol,history,required,cutoff=None,cancel=None,_refresh=Tru
                 recent=[r for r in recent if r['date']<=original[-1]['date']]
                 if (len(recent)>=3 and recent[-1]['date']==original[-1]['date']
                         and recent[0]['date']<=original[0]['date']):
-                    return with_prior_bars(symbol,recent,required,cutoff,cancel,_refresh=False,strict=strict)
+                    return with_prior_bars(symbol,recent,required,cutoff,cancel,_refresh=False,strict=strict,notes=notes)
             if not joined or len(joined)<=len(history):
+                if notes is not None:
+                    notes.append(source+('未返回更早的有效日线' if not page or joined else '重叠日的日期、价格或成交量不一致'))
                 fetch_failed=joined is None
                 break
             history=joined
             if len(page)<640 or symbol.startswith('bj'):
                 break
-        except (OSError,ValueError,KeyError,IndexError,TypeError):
+        except (OSError,ValueError,KeyError,IndexError,TypeError) as exc:
+            if isinstance(notes,HistoryNotes):notes.inconclusive=True
+            if notes is not None:notes.append(source+history_error(exc))
             fetch_failed=True
             break
-    if fetch_failed and not sufficient(history) and not (cancel and cancel.is_set()):
-        fallback=research_history_fallback(symbol,original,sufficient,cancel)
+    if (fetch_failed or notes is not None) and listed!=history[0]['date'] and not sufficient(history) and not (cancel and cancel.is_set()):
+        fallback=research_history_fallback(symbol,original,sufficient,cancel,notes=notes)
         if fallback and sufficient(fallback):return fallback
         if strict and not (cancel and cancel.is_set()):
             raise ValueError('历史补取失败或复权数据无法衔接')
@@ -837,17 +1714,22 @@ def with_prior_bars(symbol,history,required,cutoff=None,cancel=None,_refresh=Tru
         with lock:
             cache.parent.mkdir(exist_ok=True)
             # Retain overlap for incremental updates as the recent window rolls.
-            save(cache,json.dumps(history[:len(history)-len(original)+min(260,len(original))],separators=(',',':')))
+            prefix=history[:len(history)-len(original)+min(260,len(original))]
+            try:old=json.loads(cache.read_bytes())
+            except (OSError,ValueError):old=[]
+            if not (isinstance(old,list) and old and isinstance(old[0],dict) and
+                    (old[0].get('date','9999')<prefix[0]['date'] or len(old)>len(prefix))):
+                save(cache,json.dumps(prefix,separators=(',',':')))
     return history
 
 
-def period_history(symbol,rows,period,warmup=0,partial=False,cancel=None):
+def period_history(symbol,rows,period,warmup=0,partial=False,cancel=None,notes=None):
     if not rows:
         raise ValueError('暂无历史行情，请先更新数据')
     if isinstance(period,int):
-        return with_prior_bars(symbol,rows,period+warmup,cancel=cancel),period,False
+        return with_prior_bars(symbol,rows,period+warmup,cancel=cancel,notes=notes),period,False
     cutoff=cutoff_date(rows[-1]['date'],period)
-    history=with_prior_bars(symbol,rows,warmup,cutoff,cancel=cancel)
+    history=with_prior_bars(symbol,rows,warmup,cutoff,cancel=cancel,notes=notes)
     count=sum(r['date']>cutoff for r in history)
     short=count==len(history)
     if short and not partial:
@@ -879,7 +1761,11 @@ def chart_history(b):
     trades=[]
     if rule:
         lot=200 if symbol.startswith('sh688') else 100
-        trades=replay(history,rule,account['capital'],lot)['trades']
+        market={}
+        if rule.get('marketDays'):
+            idx,_=replay_calendar(history,period,rule['marketDays'])
+            market=engine.market_flags(list(idx.values()),rule['marketDays'])
+        trades=replay(history,rule,account['capital'],lot,market=market,rates=account.get('feeRates'))['trades']
     return dict(history=history,days=count,short=short,trades=trades,begin=history[-count]['date'],end=history[-1]['date'])
 
 
@@ -891,45 +1777,63 @@ def calendar_gap(rows,calendar):
     return '交易日不齐'+('：缺少'+str(len(missing))+'个基准交易日，首个 '+missing[0] if missing else '：区间或日期顺序与基准不一致')
 
 
-def replay_calendar(rows,period):
+def gap_reason(symbol,history,calendar,warmup=0,probe=True,blockers=None):
+    return history_evidence.diagnose(DATA,symbol,history,calendar,warmup,online,probe,blockers)
+
+
+def replay_calendar(rows,period,warmup=0,symbol=None):
     # Single-stock research can still use actual trading bars across suspensions.
     try:
-        index,count,_=period_history('sh000300',bars('sh000300'),period)
+        index,count,_=period_history('sh000300',bars('sh000300'),period,warmup)
         idx={r['date']:r for r in index}
-        warning=calendar_gap(rows,[r['date'] for r in index[-count:]]) if len(index)>=count else '基准历史不足'
+        calendar=[r['date'] for r in index[-count:]]
+        warning=calendar_gap(rows,calendar) if len(index)>=count else '基准历史不足'
+        if warning and symbol and len(index)>=count:
+            warning=gap_reason(symbol,rows,calendar) or warning
     except (OSError,ValueError,KeyError,IndexError,TypeError):
         idx,warning={},'无法校验基准交易日'
     return idx,(warning+'。本次按个股有效日线计算，不可与严格对齐的批量结果直接比较。' if warning else '')
 
 
-def formal_replay(history,days,rule,capital,lot):
+def formal_replay(history,days,rule,capital,lot,index=None,rates=None):
     needed=lookback(rule)
     if len(history)<days+needed:
-        raise ValueError(f'需 {days} 日正式区间及 {needed} 日预热，现有 {len(history)} 日')
+        raise ValueError(f'预热需 {needed} 日，已有 {max(0,len(history)-days)} 日' if len(history)>=days else f'正式区间需 {days} 日，已有 {len(history)} 日')
     rows=history[-days:]
-    report=replay(rows,rule,capital,lot,warmup=history[:-days])
+    market={}
+    if rule.get('marketDays'):
+        market=index if isinstance(index,dict) else engine.market_flags(index if index is not None else bars('sh000300'),rule['marketDays'])
+        for row in history[-days-1:]:
+            if row['date'] not in market:
+                raise ValueError('沪深300均线数据不足或日期未对齐，首个缺口 '+row['date'])
+    report=replay(rows,rule,capital,lot,warmup=history[:-days],market=market,rates=rates)
     cut=days*7//10
-    tail=replay(rows[cut:],rule,capital,lot,warmup=history[:cut-days])
+    tail=replay(rows[cut:],rule,capital,lot,warmup=history[:cut-days],market=market,rates=rates)
     report.update(holdout=tail['total'],holdoutDays=tail['days'],holdoutBegin=tail['begin'])
     return report
 
 
-def scan_item(symbol, name, history, days, rule, capital):
+def scan_item(symbol, name, history, days, rule, capital,index=None,rates=None):
     item=dict(symbol=symbol,name=name,days=days,date=history[-1]['date'],begin=history[-days]['date'] if len(history)>=days else None)
     lot = 200 if symbol.startswith('sh688') else 100
     try:
-        full=formal_replay(history,days,rule,capital,lot)
+        full=formal_replay(history,days,rule,capital,lot,index,rates)
     except ValueError as exc:
         return dict(item,days=0,reason=str(exc))
-    sig = signal(history,rule)
+    def effective(decision,bars):
+        if decision and any(decision.get(k) for k in ('risk','timed','blocked')):return decision
+        return signal(bars,rule)
+    sig=effective(full['lastDecision'],history)
     if 'stage' in sig:
         label = {'entry':'触发入场条件','reduce':'触发减仓条件','exit':'触发清仓条件','hold':'维持股数'}[sig['stage']]
     else:
         label = f"目标仓位 {sig['fraction']*100:g}%"
-    previous=signal(history[:-1],rule) if len(history)>lookback(rule) else None
+    if sig.get('blocked') or sig.get('risk'):label=sig['reason']
+    previous=effective(full['priorDecision'],history[:-1]) if len(history)>lookback(rule) else None
     def entering(value):
         return value['stage']=='entry' if 'stage' in value else value['fraction']>0
-    return dict(item,newEntry=bool(previous and entering(sig) and not entering(previous)),signalLabel=label,total=full['total'],drawdown=full['drawdown'],count=full['count'],
+    return dict(item,newEntry=bool(previous and entering(sig) and not entering(previous)),signalLabel=label,total=full['total'],
+                gross=full['gross'],fees=full['fees'],slippage=full['slippage'],feeRates=full['feeRates'],drawdown=full['drawdown'],count=full['count'],
                 holdout=full['holdout'],warmup=full['warmup'],end=full['end'],win=full['win'],trades=len(full['trades']),
                 entry=sig['stage']=='entry' if 'stage' in sig else sig['fraction']>0)
 
@@ -949,6 +1853,9 @@ def market_history(symbol, end):
         raise ValueError('缺少基准截止日行情')
     path.parent.mkdir(exist_ok=True)
     with lock:
+        try:previous=json.loads(path.read_bytes())
+        except (OSError,ValueError):previous=[]
+        check_daily(rows,previous)
         save(path,json.dumps(rows))
     return subset
 
@@ -972,6 +1879,7 @@ def restore_scan():
         saved=json.loads(path.read_bytes())
         if not isinstance(saved,dict) or not all(k in saved for k in ('_rule','_capital','days','_errors','status')):
             raise ValueError()
+        if saved.get('wave') and not intraday.ENABLED:return
         if saved['status']=='扫描中':
             saved.update(status='已中断',phase='服务重启，已恢复最近断点')
         scan_state.clear()
@@ -983,6 +1891,9 @@ def restore_scan():
 def scan_view():
     s=scan_state
     view={k:v for k,v in s.items() if not k.startswith('_')}
+    mapped=industries.sector_map(DATA)
+    for key in ('leaders','entries'):
+        if key in view:view[key]=[dict(r,sector=mapped.get(r.get('symbol'))) for r in view[key]]
     if '_rule' not in s:return view
     busy=s['status']=='扫描中'
     view.update(canResume=not busy and s['status']!='已完成',
@@ -1011,14 +1922,23 @@ def evaluate_scan_stock(symbol,name,calendar,rule,capital,warmup):
     for attempt in range(2):
         if stop_scan.is_set():return None
         try:
-            history=market_history(symbol,calendar[-1])
+            if rule.get('kind')==intraday.DEFAULT['kind'] and 'ST' in name.upper():return 'valid',None
+            try:history=market_history(symbol,calendar[-1])
+            except ValueError as exc:
+                if str(exc)=='缺少基准截止日行情':
+                    why=gap_reason(symbol,[],calendar[-1:],probe=False)
+                    if '停牌记录覆盖' in why:return 'short',why
+                    raise ValueError(why or str(exc)) from exc
+                raise
+            if rule.get('kind')==intraday.DEFAULT['kind']:
+                base,why=intraday.setup(history,name,scan_state['_index'],rule,lambda date: session_amount(symbol,date))
+                return 'valid',dict(base,symbol=symbol,name=name) if base else None
             history=with_prior_bars(symbol,history,days+warmup,cancel=stop_scan,strict=True)
             if stop_scan.is_set():return None
-            if len(history)<days+warmup:
-                return 'short',f'日线及预热需 {days+warmup} 天，仅有 {len(history)} 天'
-            gap=calendar_gap(history[-days:],calendar)
-            if gap:return 'short',gap
-            item=scan_item(symbol,name,history,days,rule,capital)
+            if len(history)<days+warmup or calendar_gap(history[-days:],calendar):
+                gap=gap_reason(symbol,history,calendar,warmup,probe=False)
+                return 'short',gap or '预热不足'
+            item=scan_item(symbol,name,history,days,rule,capital,scan_state.get('_index'),scan_state.get('feeRates'))
             return ('short',item['reason']) if 'reason' in item else ('valid',item)
         except OSError as exc:
             if not attempt and not stop_scan.wait(.5):
@@ -1040,7 +1960,16 @@ def record_scan(symbol,name,kind,value):
     if kind!='valid':
         issue=dict(symbol=symbol,name=name,reason=value,kind=kind)
         if kind=='failed':s['_errors'][symbol]=issue
-        else:s['_short']=(s['_short']+[issue])[-5:]
+        else:
+            s['_short']=(s['_short']+[issue])[-5:]
+            counts=s.setdefault('gapCounts',{})
+            for tag in ('上市时间不足','停牌记录覆盖','数据源缺失','缺口待核实','预热不足'):
+                if tag in value:counts[tag]=counts.get(tag,0)+1
+        return
+    if s.get('wave'):
+        if value:
+            s['_candidates'][symbol]=value
+            s['matched']=len(s['_candidates'])
         return
     if (s.get('excludeST') and 'ST' in name.upper() or value['count']<s.get('minCount',0)
             or value['drawdown']>s.get('maxDD',100)):return
@@ -1055,24 +1984,37 @@ def market_worker(rule,capital,days):
     try:
         if '_calendar' not in s:
             path=DATA/'overview.json'
-            universe=snapshot(not path.exists() or datetime.now().timestamp()-path.stat().st_mtime>86400)['stocks']
-            if not universe:raise ValueError('市场名单为空')
-            with scan_lock:s.update(phase='补取沪深300基准日线',total=len(universe))
+            universe=None
+            with scan_lock:s.update(phase='补取沪深300基准日线')
             if stop_scan.is_set():return
-            try:index,_=download_daily('sh000300')
+            try:index=wave_daily_index() if s.get('wave') else download_daily('sh000300')[0]
             except (OSError,ValueError,TypeError,KeyError,IndexError):
                 index=bars('sh000300')
                 with scan_lock:s['cachedIndex']=True
-            index,count,_=period_history('sh000300',index,days,cancel=stop_scan)
+            if s.get('wave') and s.get('cachedIndex'):raise ValueError('无法核对沪深300日期，请重新筛选')
+            if s.get('wave'):
+                count=rule['indexDays']
+                if not intraday.environment(index,rule):
+                    with scan_lock:s.update(filterNote=f"沪深300未高于{count}日均线，本轮无候选",total=0)
+                    universe={}
+            else:index,count,_=period_history('sh000300',index,days,rule.get('marketDays',0),cancel=stop_scan)
+            if universe is None:
+                universe=snapshot(not path.exists() or datetime.now().timestamp()-path.stat().st_mtime>86400)['stocks']
+                if not universe:raise ValueError('市场名单为空')
+                with scan_lock:s.update(total=len(universe))
             calendar=[r['date'] for r in index[-count:]]
             if not count or len(calendar)<count:raise ValueError('基准日线不足')
             with scan_lock:
+                if s.get('wave'):s['_index']=index[-count:]
+                elif rule.get('marketDays'):
+                    if len(index)<count+rule['marketDays']:raise ValueError('沪深300均线预热不足，请缩短区间')
+                    s['_index']=engine.market_flags(index[-count-rule['marketDays']:],rule['marketDays'])
                 s.update(_pending=dict(universe),_calendar=calendar,_errors={},_short=[],
-                         end=calendar[-1],begin=calendar[0],warmup=lookback(rule),effectiveDays=count)
+                         end=calendar[-1],begin=calendar[0],warmup=0 if s.get('wave') else lookback(rule),effectiveDays=count)
                 save_scan()
         with scan_lock:
             tasks=list(s['_pending'].items())
-            s.update(_active={},roundDone=0,roundTotal=len(tasks),phase='重试失败股票' if s.get('_retry') else '读取缓存、补取日线并回测')
+            s.update(_active={},roundDone=0,roundTotal=len(tasks),phase='重试失败股票' if s.get('_retry') else '筛选波幅收缩与成交额' if s.get('wave') else '读取缓存、补取日线并回测')
         last=time.monotonic()
         with ThreadPoolExecutor(max_workers=5) as pool:
             futures={pool.submit(scan_one,symbol,name,s['_calendar'],rule,capital,s['warmup']):(symbol,name)
@@ -1104,13 +2046,16 @@ def market_scan(path,b):
             if s.get('status')=='扫描中':stop_scan.set()
         elif action in ('start','resume','retry'):
             if s.get('status')=='扫描中':raise ValueError('已有扫描正在运行')
+            if action=='resume' and '_calendar' not in s:s.pop('cachedIndex',None)
             if action=='start':
                 account=read('account.json')
-                rule=account['rules'][b['rule']]
-                new=dict(rule=b['rule'],days=period_value(b['days']),done=0,total=0,valid=0,failed=0,
+                wave=account.get('intraday',{}).get(b['rule'])
+                rule=wave or account['rules'][b['rule']]
+                new=dict(rule=b['rule'],days=wave['indexDays'] if wave else period_value(b['days']),done=0,total=0,valid=0,failed=0,
                          short=0,leaders=[],entries=[],minCount=number(b.get('minCount',0),0,3000,True),
                          maxDD=number(b.get('maxDD',100),0,100),excludeST=bool(b.get('excludeST')),
-                         _rule=rule,_capital=account['capital'],_errors={},_short=[])
+                         _rule=rule,_capital=account['capital'],feeRates=account.get('feeRates',engine.DEFAULT_FEES),_errors={},_short=[])
+                if wave:new.update(wave=True,_candidates={},matched=0)
                 s.clear()
                 s.update(new)
             elif action=='retry':
@@ -1131,9 +2076,9 @@ def daily_cache_info(clear=None):
     groups={k:dict(files=0,bytes=0,removable=0) for k in ('recent','history')}
     removed=0
     for path in (DATA/'daily-cache').glob('*.json'):
-        match=re.fullmatch(r'((?:sh|sz|bj)\d{6})(-prior|-research)?',path.stem)
+        match=re.fullmatch(r'((?:sh|sz|bj)\d{6})(-prior|-research|-m[15])?',path.stem)
         if not match:continue
-        group='history' if match[2] else 'recent'
+        group='history' if match[2] in ('-prior','-research') else 'recent'
         size=path.stat().st_size
         if match[1] not in keep:
             if clear==group:
@@ -1152,7 +2097,9 @@ def batch_snapshot(b):
         symbols=b.get('symbols')
         if not isinstance(symbols,list) or not 1<=len(symbols)<=1000 or any(not isinstance(s,str) or s not in account['stocks'] for s in symbols):
             raise ValueError('请选择有效的股票名单，最多1000只')
-        return dict(symbols=list(dict.fromkeys(symbols)),account=account,catalog=catalog)
+        step=number(b.get('step',5),1,5,True)
+        if step not in (1,5):raise ValueError('请选择1分钟或5分钟')
+        return dict(symbols=list(dict.fromkeys(symbols)),account=account,catalog=industries.cover_catalog(DATA,catalog),step=step)
 
 
 def batch_worker(snapshot,period,symbols,cancel,phase,emit):
@@ -1160,6 +2107,18 @@ def batch_worker(snapshot,period,symbols,cancel,phase,emit):
     bound=[]
     for symbol in symbols:
         rule=stocks[symbol]['rule']
+        if rule in account.get('intraday',{}):
+            if cancel.is_set():break
+            item=dict(symbol=symbol,name=catalog[symbol]['name'],rule=rule,step=snapshot.get('step',5))
+            phase(f"核对 {item['step']} 分钟行情并回测",item['name'])
+            try:
+                report=wave_test(item,snapshot)
+                item.update({key:report[key] for key in ('total','drawdown','win','count','begin','end','days','warning','open_qty')})
+                item.update(date=report['end'],signalLabel='持仓' if report['open_qty'] else '空仓')
+            except (OSError,ValueError,TypeError,KeyError,IndexError,ArithmeticError) as exc:
+                item['reason']=str(exc)[:240] or '分钟回测失败'
+            emit(item)
+            continue
         if not account['rules'].get(rule):emit(dict(symbol=symbol,name=catalog[symbol]['name'],rule=rule,skipped=True,reason='未绑定策略，已跳过'))
         else:bound.append(symbol)
     if not bound or cancel.is_set():return
@@ -1167,9 +2126,13 @@ def batch_worker(snapshot,period,symbols,cancel,phase,emit):
     if cancel.is_set():return
     try:
         phase('读取或补取沪深300基准历史')
-        index,days,_=period_history('sh000300',bars('sh000300'),period,cancel=cancel)
+        if 'benchmark' not in snapshot:
+            warm=max(account['rules'][stocks[s]['rule']].get('marketDays',0) for s in bound)
+            index,days,_=period_history('sh000300',bars('sh000300'),period,warm,cancel=cancel)
+            if len(index)<days+warm:raise ValueError('基准区间不足')
+            snapshot['benchmark']=(index[-days-warm:],days)
+        index,days=snapshot['benchmark']
         calendar=[r['date'] for r in index[-days:]]
-        if len(calendar)!=days:raise ValueError('基准区间不足')
     except (OSError,ValueError,TypeError,KeyError,IndexError) as exc:index_error=str(exc)[:220]
     for symbol in bound:
         if cancel.is_set():break
@@ -1179,19 +2142,43 @@ def batch_worker(snapshot,period,symbols,cancel,phase,emit):
             if index_error:raise ValueError('基准历史不可用：'+index_error)
             phase('读取或补取个股历史（含预热）',name)
             recent=bars(symbol)
-            if recent and recent[-1]['date']>calendar[-1]:
-                raise ValueError('个股已更新至'+recent[-1]['date']+'，本轮基准截止'+calendar[-1]+'，请更新基准后重新开始')
-            history=with_prior_bars(symbol,recent,days+lookback(rule),cancel=cancel)
+            recent=[r for r in recent if r['date']<=calendar[-1]]
+            notes=HistoryNotes()
+            history=with_prior_bars(symbol,recent,days+lookback(rule),cancel=cancel,notes=notes)
             if cancel.is_set():break
-            if len(history)<days+lookback(rule):
-                raise ValueError('历史或指标预热不足：需'+str(days)+'日回测＋'+str(lookback(rule))+'日预热，现有'+str(len(history))+'日'+('；可用起点 '+history[0]['date'] if history else '')+'。请缩短周期或重试补取；上市较晚或非正复权价格区间无法补齐')
-            gap=calendar_gap(history[-days:],calendar)
-            if gap:raise ValueError(gap+'；请更新行情后重试，停牌缺失不自动填充')
+            if len(history)<days+lookback(rule) or calendar_gap(history[-days:],calendar):
+                phase('核对上市日期、停复牌及原始行情',name)
+                blockers=set()
+                reason=gap_reason(symbol,history,calendar,lookback(rule),blockers=blockers) or '预热不足'
+                if notes.invalid_price and len(history)<days+lookback(rule):
+                    reason+='；前复权出现非正价格，连续有效日线不足'
+                    if not notes.inconclusive:blockers.add('adjustment')
+                item['retryable']=not blockers
+                if notes and not blockers:item['sourceNotes']=list(dict.fromkeys(notes))
+                raise ValueError(reason)
             phase('计算收益与末段回测',name)
-            row=dict(scan_item(symbol,name,history,days,rule,account['capital']),rule=binding)
+            row=dict(scan_item(symbol,name,history,days,rule,account['capital'],index,account.get('feeRates')),rule=binding)
+            if not row.get('reason'):
+                # Freeze just the replay window and indicator seed, never the mutable CSV.
+                seed=max(210,max(map(lookback,account['rules'].values())))
+                payload=json.dumps(history[-days-seed:],separators=(',',':')).encode()
+                snapshot.setdefault('replays',{})[symbol]=zlib.compress(payload,1)
         except (OSError,ValueError,TypeError,KeyError,IndexError,ArithmeticError) as exc:row=dict(item,reason=str(exc)[:240] or '历史行情获取失败')
+        if row.get('reason'):row.setdefault('retryable',True)
+        row['sector']=catalog[symbol].get('sector')
         emit(row)
 
+
+
+def batch_replay_data(job_id,symbol,period):
+    with batch_jobs.lock:
+        job=batch_jobs.jobs.get(job_id)
+        if not job or job['days']!=period:raise ValueError('批量记录已失效，请重新开始回测')
+        snap=job['_snapshot']
+        payload=snap.get('replays',{}).get(symbol)
+        if not payload:raise ValueError('该股票没有已完成的批量日线结果')
+        index,days=snap['benchmark']
+    return snap['account'],json.loads(zlib.decompress(payload)),index,days
 
 
 def batch_request(action,b):
@@ -1218,7 +2205,8 @@ def scan_strategy(b):
             symbols = [s for s,p in stocks.items() if source=='全部' or (p['qty']>0)==(source=='持仓')]
         if not isinstance(symbols,list) or any(not isinstance(s,str) or s not in stocks for s in symbols):
             raise ValueError('股票列表已变化，请刷新后再试')
-    index,days,_=period_history('sh000300',bars('sh000300'),period)
+    warm=max((r.get('marketDays',0) for r in account['rules'].values()),default=0)
+    index,days,_=period_history('sh000300',bars('sh000300'),period,warm)
     calendar=[r['date'] for r in index[-days:]]
     def evaluate(symbol):
         name=catalog[symbol]['name']
@@ -1229,13 +2217,89 @@ def scan_strategy(b):
             return dict(item,reason='未绑定策略，已跳过')
         history=with_prior_bars(symbol,bars(symbol),days+lookback(rule))
         if len(calendar)<days or [r['date'] for r in history[-days:]]!=calendar:
-            return dict(item,reason='区间数据不足或交易日不齐，可用起点 '+history[0]['date'])
-        return dict(scan_item(symbol,name,history,days,rule,account['capital']),rule=binding)
+            return dict(item,reason=gap_reason(symbol,history,calendar,lookback(rule)) or '基准区间不足')
+        return dict(scan_item(symbol,name,history,days,rule,account['capital'],index,account.get('feeRates')),rule=binding)
     with ThreadPoolExecutor(max_workers=4) as pool:
         return sorted(pool.map(evaluate,dict.fromkeys(symbols)),key=lambda item:-item.get('total',-math.inf))
 
 
+minute_guard=threading.Lock()
+
+
+def wave_test(b,snapshot=None):
+    symbol=stock_code(b['symbol'])
+    step=number(b.get('step',5),1,5,True)
+    limit=number(b.get('limit',0),0,500,True)
+    if step not in (1,5):raise ValueError('请选择1分钟或5分钟')
+    with lock:
+        account=snapshot['account'] if snapshot else read('account.json')
+        rule=account.get('intraday',{}).get(b['rule'])
+        if not rule:raise ValueError('盘中策略不存在')
+        name=snapshot['catalog'][symbol]['name'] if snapshot else read('catalog.json').get(symbol,{}).get('name')
+        if not name:
+            name=read('overview.json').get('stocks',{}).get(symbol) if (DATA/'overview.json').exists() else None
+        if not name:raise ValueError('请先添加该股或更新市场名单')
+        index=engine.confirmed_bars('sh000300')
+        history=engine.confirmed_bars(symbol) if (DATA/(symbol+'.csv')).exists() else []
+    path=DATA/'daily-cache'/f'{symbol}-m{step}.json'
+    now=datetime.now(ZoneInfo('Asia/Shanghai'))
+    today=now.date().isoformat()
+    def closed(day):return day<today or day==today and now.hour>=15
+    stamp=today+('-pm' if now.hour>=15 else '-am')
+    warning=[]
+    with minute_guard:
+        try:
+            cache=json.loads(path.read_bytes())
+            minutes=cache['minutes']
+            if not isinstance(minutes,dict) or not minutes:raise ValueError()
+        except (OSError,KeyError,TypeError,ValueError):
+            cache={};minutes={}
+        source='本地缓存'
+        lagging=minutes and index and max(minutes)<index[-1]['date']
+        if cache.get('stamp')!=stamp or b.get('refresh') or (lagging and time.time()-path.stat().st_mtime>300):
+            try:
+                fresh,source=wave_replay.fetch(symbol,step,query)
+                complete={date:rows for date,rows in fresh.items() if closed(date)}
+                if not complete:raise ValueError('暂无已收盘的分钟行情')
+                minutes.update(complete)
+                minutes={date:minutes[date] for date in sorted(minutes)[-640:]}
+                path.parent.mkdir(exist_ok=True)
+                save(path,json.dumps(dict(stamp=stamp,source=source,minutes=minutes),separators=(',',':')))
+            except (OSError,ValueError,KeyError,TypeError,IndexError) as exc:
+                if not minutes:raise ValueError('未获取到完整分钟数据，请切换粒度或稍后重试') from exc
+                source='本地缓存'
+                warning.append('分钟更新失败，沿用本地缓存')
+        if source=='本地缓存':source+=' · '+cache.get('source','')
+    end=max(minutes)
+    if not index or index[-1]['date']<end:
+        try:index=wave_index()
+        except (OSError,ValueError,KeyError,TypeError,IndexError):warning.append('指数更新失败')
+    if not history or history[-1]['date']<end:
+        try:history=market_history(symbol,end)
+        except (OSError,ValueError,KeyError,TypeError,IndexError):warning.append('个股日线更新失败')
+    if not history or not index:raise ValueError('请先更新个股与沪深300日线')
+    common=min(end,index[-1]['date'],history[-1]['date'])
+    if common<max(end,index[-1]['date'],history[-1]['date']):warning.append('行情截止日不一致，已取共同区间')
+    index=[row for row in index if row['date']<=common and closed(row['date'])]
+    result=wave_replay.replay(history,index,minutes,rule,name,account['capital'],
+                              200 if symbol.startswith('sh688') else 100,step,limit,account.get('feeRates'))
+    if result['warning']:warning.append(result['warning']+'，仅计算其后连续区间')
+    if limit and result['days']<limit:warning.append(f'不足所选的 {limit} 日')
+    result.update(source=source,warning=' · '.join(warning),rule=b['rule'],symbol=symbol)
+    return result
+
+
 def dispatch(path, b):
+    if path=='/api/fees':
+        rates=engine.normalize_fees(b)
+        with lock:
+            account=json.loads((DATA/'account.json').read_bytes())
+            account['feeRates']=rates
+            store('account.json',account)
+        return dict(feeRates=rates)
+    if not intraday.ENABLED and path in ('/api/wave/test','/api/screen/monitor'):
+        raise ValueError('当前仅支持日线策略')
+    if path=='/api/wave/test':return wave_test(b)
     if path=='/api/cache/status':
         with lock:return daily_cache_info()
     if path in ('/api/initialize','/api/cache/clear'):
@@ -1250,7 +2314,8 @@ def dispatch(path, b):
             batch_jobs.jobs.clear()
             batch_jobs.latest=None
             return result
-    if path in ('/api/refresh','/api/test','/api/compare','/api/account','/api/watch','/api/strategy/draft/test'):
+    if path=='/api/refresh':return shared_refresh('stocks',refresh_stocks)
+    if path in ('/api/test','/api/compare','/api/account','/api/watch','/api/strategy/draft/test'):
         with maintenance:return dispatch_request(path,b)
     return dispatch_request(path,b)
 
@@ -1260,10 +2325,13 @@ INDEX_CODES=('sh000001','sz399001','sz399006','sh000300','sh000905','sh000852')
 def index_histories(refresh):
     path=DATA/'indices.json'
     cache=read(path.name) if path.exists() else {}
+    def accept(symbol,rows):
+        if not rows:return
+        try:check_daily(rows,cache.get(symbol))
+        except (ValueError,TypeError,KeyError,IndexError):return
+        cache[symbol]=rows
     for symbol in ('sh000001','sh000300'):
-        local=bars(symbol)
-        if local and (not cache.get(symbol) or local[-1]['date']>=cache[symbol][-1]['date']):
-            cache[symbol]=local
+        accept(symbol,bars(symbol))
     def fetch(symbol):
         try:
             return symbol, download_daily(symbol)[0]
@@ -1274,71 +2342,101 @@ def index_histories(refresh):
     if pending:
         with ThreadPoolExecutor(max_workers=4) as pool:
             for symbol,rows in pool.map(fetch,pending):
-                if rows and (symbol not in cache or rows[-1]['date']>=cache[symbol][-1]['date']):
-                    cache[symbol]=rows
-        with lock:store(path.name,cache)
+                accept(symbol,rows)
+        with lock:
+            latest=read(path.name) if path.exists() else {}
+            for symbol,previous in latest.items():
+                try:check_daily(cache.get(symbol,[]),previous)
+                except (ValueError,TypeError,KeyError,IndexError):cache[symbol]=previous
+            store(path.name,cache)
     return cache
 
 
 def dispatch_request(path, b):
+    if path=='/api/screen/monitor':return monitor_candidates(b)
     if path.startswith('/api/batch/'):
         return batch_request(path.rsplit('/',1)[-1],b)
     if path=='/api/strategy/draft':return generate_strategy(b)
     if path=='/api/strategy/draft/test':return test_strategy_draft(b)
     if path=='/api/market/quotes':return list_quotes(list(INDEX_CODES),market=True)
+    if path=='/api/prices':return list_quotes(b.get('symbols',[]),prices_only=True)
     if path=='/api/quotes':return list_quotes(b.get('symbols',[]))
-    if path=='/api/market/insight':return market_insight(b.get('use_model',True))
-    if path=='/api/live':return live_quote(b['symbol'])
+    if path=='/api/market/insight':
+        return market_insight(b.get('use_model',True),automatic=b.get('automatic') is True,retry=b.get('retry') is True)
+    if path=='/api/live':return live_quote(b['symbol'],force=b.get('retry') is True)
     if path=='/api/fundamentals':return financial_data(b['symbol'],b.get('refresh',False))
     if path=='/api/history':return chart_history(b)
     if path=='/api/indices':return index_histories(b.get('refresh',False))
     if path=='/api/overview':
-        data=dict(snapshot(b.get('refresh',False)))
-        data['coverage']=len(data.pop('stocks'))
-        return data
+        return overview_data(b.get('refresh',False),b.get('auto',False))
     if path in ('/api/screen/start','/api/screen/status','/api/screen/stop','/api/screen/resume','/api/screen/retry'):
         return market_scan(path,b)
     if path=='/api/scan':return scan_strategy(b)
     if path=='/api/preview':return preview(b['symbol'])
+    if path=='/api/market/history':return close_history()
+    if path=='/api/close/status':
+        return dict(close_status(),holidays=sorted(HOLIDAYS),industryProgress=industry_progress(read('account.json')))
     if path=='/api/settings':
         return models.public(models.current())
     if path=='/api/settings/clear':
-        with lock:return models.persist(dict(enabled=False,base='https://api.openai.com/v1',model='gpt-4o-mini',key=''))
+        with lock:
+            clear_insight(purge=True)
+            return models.persist(dict(enabled=False,base='https://api.openai.com/v1',model='gpt-4o-mini',key=''))
     if path=='/api/settings/save':
-        with lock:return models.persist(models.candidate(b))
+        with lock:
+            cfg=models.candidate(b)
+            old=models.current()
+            if cfg!=old:clear_insight(purge=old.get('holdingInsight') is True and not cfg.get('holdingInsight'))
+            return models.persist(cfg)
     if path=='/api/settings/check':
         models.chat(models.candidate(b),[{'role':'user','content':'请回复 OK。'}])
         return {'message':'连接成功，模型已返回文本。'}
-    if path=='/api/refresh':
-        symbols=list(read('catalog.json'))
-        with ThreadPoolExecutor(max_workers=8) as pool:ok=sum(pool.map(refresh_one,symbols))
-        with ThreadPoolExecutor(max_workers=6) as pool:financial=sum(pool.map(refresh_fund,read('account.json')['stocks']))
-        try:
-            market=breadth(query)
-            with lock:store('market.json',market)
-            coverage='已更新'
-        except (OSError,ValueError,KeyError,TypeError):coverage='沿用快照'
-        result={'message':f'日线更新 {ok}/{len(symbols)} 只，财报更新 {financial} 只，市场宽度{coverage}。'}
-    elif path=='/api/ask':result=analyze(b)
+    if path=='/api/ask':result=analyze(b)
     elif path in ('/api/test','/api/compare'):
         s=stock_code(b['symbol'])
-        with lock:
-            a=read('account.json');cat=read('catalog.json')
-            cached=DATA/'daily-cache'/(s+'.json')
-            use_scan=b.get('screen') and cached.exists()
-            if s not in cat and not use_scan:
-                ensure_symbol(s,cat)
-        rows=json.loads(cached.read_bytes()) if use_scan else bars(s)
         period=period_value(b['days'])
+        job_id=b.get('batchId') if path=='/api/compare' else None
+        if job_id:
+            a,history,index,days=batch_replay_data(job_id,s,period)
+        else:
+            with lock:
+                a=read('account.json');cat=read('catalog.json')
+                cached=DATA/'daily-cache'/(s+'.json')
+                use_scan=b.get('screen') and cached.exists()
+                if s not in cat and not use_scan:ensure_symbol(s,cat)
+            rows=json.loads(cached.read_bytes()) if use_scan else bars(s)
         rules=a['rules'] if path=='/api/compare' else {b['rule']:a['rules'][b['rule']]}
-        history,days,_=period_history(s,rows,period,max(map(lookback,rules.values())))
-        if len(history)<days:
-            raise ValueError(f'需要 {days} 个正式交易日，当前仅有 {len(rows)} 日，请缩短区间或更新行情')
+        if not rules:raise ValueError('暂无可回测的日线策略')
+        needs=list(map(lookback,rules.values()))
+        notes=[]
+        short=False
+        if not job_id:
+            history,days,short=period_history(s,rows,period,max(needs),partial=True,notes=notes)
+        if short or len(history)<days+min(needs):
+            first,end=history[0]['date'],history[-1]['date']
+            listed=history_evidence.records(DATA,'listing',online).get(s[2:])
+            if short:
+                cutoff=cutoff_date(end,period)
+                if listed and cutoff<listed<=first:
+                    raise ValueError(f'上市时间不足。该股于 {listed} 上市，所选区间的起点为 {cutoff} 后的首个交易日。')
+                reason=f'历史区间不足。需要覆盖 {cutoff} 之后的行情，当前有效日线仅覆盖 {first} 至 {end}。'
+            elif len(history)<days:
+                reason=f'正式区间不足。需要 {days} 个交易日，当前仅有 {len(history)} 日（{first} 至 {end}）。'
+            else:
+                have=len(history)-days
+                reason=(f'策略预热不足。正式区间有 {days} 个交易日，区间前仅有 {have} 根有效日线，'
+                        f'至少需要 {min(needs)} 根，还差 {min(needs)-have} 根。')
+                if first==listed:raise ValueError(reason+f'已追溯到上市日 {first}。')
+                reason+=f'最早可用日线为 {first}。'
+            raise ValueError(reason+('\n'+'。'.join(dict.fromkeys(notes))+'。' if notes else ''))
         rows=history[-days:]
-        idx,warning=replay_calendar(rows,period)
+        if job_id:
+            idx,warning={r['date']:r for r in index},''
+        else:
+            idx,warning=replay_calendar(rows,period,max(r.get('marketDays',0) for r in rules.values()),s)
         lot=200 if s.startswith('sh688') else 100
         def evaluate_rule(rule):
-            report=formal_replay(history,days,rule,a['capital'],lot)
+            report=formal_replay(history,days,rule,a['capital'],lot,list(idx.values()),a.get('feeRates'))
             report['calendar_warning']=warning
             report['buy_hold']=round((rows[-1]['close']/rows[0]['open']-1)*100,2)
             report['benchmark']=round((idx[report['end']]['close']/idx[report['begin']]['open']-1)*100,2) if all(k in idx for k in (report['begin'],report['end'])) else None
@@ -1354,6 +2452,7 @@ def dispatch_request(path, b):
                     reports.append(dict(rule=name,reason=str(exc)))
             reports.sort(key=lambda r:(not r.get('trades'),-r.get('total',-math.inf),r.get('drawdown',0)))
             result=dict(bars=rows,calendar_warning=warning,reports=reports,indicatorSeed=history[:-days][-210:])
+            if job_id:result.update(batchRules=rules,batchCapital=a['capital'],boundRule=a['stocks'][s]['rule'])
     else:
         with lock:result=update(path,b)
     return result
@@ -1373,7 +2472,7 @@ class Handler(SimpleHTTPRequestHandler):
         if self.path=='/api/dashboard':
             with lock:
                 ensure_account_cash()
-                self.reply(dashboard())
+                self.reply(dashboard_view())
         else:super().do_GET()
     def do_POST(self):
         host=self.headers.get('Host','')
@@ -1407,6 +2506,9 @@ def start(port, open_browser=False):
     else:
         raise SystemExit(f'本机端口 {ports[0]} 至 {ports[-1]} 均已占用。')
     with service:
+        global online
+        online=True
+        threading.Thread(target=service_tasks,daemon=True,name='close-update').start()
         url = f'http://127.0.0.1:{service.server_port}'
         print(f'砚台研究台已启动：{url}，关闭终端或按 Ctrl+C 停止。', flush=True)
         if open_browser:
@@ -1416,6 +2518,8 @@ def start(port, open_browser=False):
             service.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            online=False
 
 
 if __name__ == '__main__':

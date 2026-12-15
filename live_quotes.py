@@ -1,5 +1,6 @@
 """Read-only live quotes. Incomplete bars never enter saved daily histories."""
 from concurrent.futures import ThreadPoolExecutor
+from trading_calendar import is_open_day, previous_weekday
 from datetime import datetime, timedelta
 import math
 import re
@@ -26,7 +27,12 @@ def download_quotes(symbols,now=None):
                 at=datetime.strptime(fields[30],'%Y%m%d%H%M%S').replace(tzinfo=ZoneInfo('Asia/Shanghai'))
                 if min(price,previous)<=0 or (at-now).total_seconds()>60:
                     continue
-                result.append(dict(symbol=symbol,price=price,previous=previous,pct=round((price/previous-1)*100,2),at=at.isoformat()))
+                tick=dict(symbol=symbol,price=price,previous=previous,pct=round((price/previous-1)*100,2),at=at.isoformat())
+                result.append(tick)
+                # A valid price can arrive before a usable daily bar.
+                opening,high,low,volume=map(value,(fields[5],fields[33],fields[34],fields[6]))
+                if 0<low<=min(opening,price)<=max(opening,price)<=high and volume>0:
+                    tick['bar']=dict(date=at.date().isoformat(),open=opening,high=high,low=low,close=price,volume=volume)
             except (ValueError,TypeError,IndexError):
                 continue
     return result
@@ -41,7 +47,7 @@ def value(x):
 
 def session(now):
     t=now.strftime('%H:%M')
-    if now.weekday()>=5:
+    if not is_open_day(now.date()):
         return 'closed'
     if t<'09:30':
         return 'preopen'
@@ -57,12 +63,9 @@ def quote_stale(at, now):
     if state in ('trading','lunch'):
         reference=now if state=='trading' else now.replace(hour=11,minute=30,second=0,microsecond=0)
         return at.date()!=now.date() or (reference-at).total_seconds()>180
-    # Without a verified holiday calendar, never assume an older close is current.
     expected=now.date()
-    if state=='preopen':
-        expected-=timedelta(days=1)
-    while expected.weekday()>=5:
-        expected-=timedelta(days=1)
+    if state=='preopen' or not is_open_day(expected):
+        expected=previous_weekday(expected)
     return at.date()!=expected or at.hour<15
 
 
@@ -85,7 +88,13 @@ def minute_points(block,date,stamp):
         price,cumulative=value(parts[1]),value(parts[2])*100
         if price<=0 or cumulative<previous_volume:
             raise ValueError('分时价格或累计成交量异常')
-        result.append(dict(time=t[:2]+':'+t[2:],price=price,volume=cumulative-previous_volume))
+        point=dict(time=t[:2]+':'+t[2:],price=price,volume=cumulative-previous_volume,lots=cumulative/100)
+        if len(parts)>=4 and cumulative>0:
+            try:
+                avg=value(parts[3])/cumulative
+                if avg>0:point['vwap']=avg
+            except (ValueError,TypeError):pass
+        result.append(point)
         previous_volume=cumulative
         last_time=t
     return result

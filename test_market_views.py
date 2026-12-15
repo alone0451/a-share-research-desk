@@ -15,6 +15,36 @@ class MarketViews(FixtureCase):
             self.skipTest('Requires Node and jsdom')
         subprocess.run(['node','test_market_summary.cjs'],check=True,cwd=server.ROOT)
 
+    def test_stock_refresh_only_updates_positions_and_benchmarks(self):
+        stocks=set(engine.read('account.json')['stocks'])
+        with patch.object(server,'refresh_one',return_value=True) as daily, \
+                patch.object(server,'refresh_fund',return_value=True) as funds, \
+                patch.object(server,'market_snapshot',side_effect=AssertionError), \
+                patch.object(server,'query',side_effect=AssertionError):
+            server.dispatch('/api/refresh',{})
+        self.assertCountEqual([c.args[0] for c in daily.call_args_list],stocks|{'sh000001','sh000300'})
+        self.assertCountEqual([c.args[0] for c in funds.call_args_list],stocks)
+
+    def test_overview_reuses_recent_data_and_preserves_last_success(self):
+        from datetime import datetime,timedelta
+        now=datetime.now(server.ZoneInfo('Asia/Shanghai'))
+        old=dict(at=(now-timedelta(minutes=5)).isoformat(),stocks={'a':'A'})
+        fresh=dict(old,at=now.isoformat())
+        server.store('overview.json',old)
+        with patch.object(server,'market_snapshot',return_value=fresh) as fetch, \
+                patch.object(server,'download_daily',side_effect=AssertionError):
+            for _ in range(2):
+                result=server.dispatch('/api/overview',{'auto':True})
+                self.assertEqual(result['coverage'],1)
+                self.assertNotIn('stocks',result)
+            fetch.assert_called_once()
+            server.dispatch('/api/overview',{'refresh':True})
+            self.assertEqual(fetch.call_count,2)
+            server.store('overview.json',old)
+            fetch.side_effect=OSError
+            self.assertTrue(server.dispatch('/api/overview',{'auto':True})['stale'])
+            self.assertEqual(server.snapshot(),old)
+
     def test_indices_offline_and_cache(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(server,'DATA',Path(tmp)), \
                 patch.object(server,'read',lambda name: server.json.loads((Path(tmp)/name).read_bytes())):
@@ -24,6 +54,21 @@ class MarketViews(FixtureCase):
                 self.assertEqual(set(server.index_histories(True)),set(server.INDEX_CODES))
             with patch.object(server,'download_daily',side_effect=OSError):
                 self.assertEqual(set(server.index_histories(True)),set(server.INDEX_CODES))
+
+    def test_manual_order_persists_without_changing_holdings(self):
+        initial=engine.read('account.json',for_update=True)
+        order=list(reversed(initial['stocks']))
+        server.dispatch('/api/stock-order',dict(symbols=order))
+        self.assertEqual(engine.dashboard()['account']['stockOrder'],order)
+        for invalid in (order[:-1],order[:-1]+order[:1],order[:-1]+['sh600999'],[[]]*3):
+            with self.assertRaises(ValueError):
+                server.dispatch('/api/stock-order',dict(symbols=invalid))
+        self.assertEqual(engine.read('account.json',for_update=True),dict(initial,stockOrder=order))
+        server.dispatch('/api/stock-order',dict(symbols=None))
+        self.assertEqual(engine.read('account.json',for_update=True),initial)
+        server.dispatch('/api/stock-order',dict(symbols=order))
+        server.dispatch('/api/initialize',dict(choices=['stocks'],confirm='初始化'))
+        self.assertNotIn('stockOrder',engine.read('account.json'))
 
     def test_watch_does_not_replace_existing_position(self):
         with tempfile.TemporaryDirectory() as tmp:

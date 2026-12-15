@@ -38,8 +38,12 @@ def current():
     return {**cfg,'enabled':configured(cfg)}
 
 
+def auto_insight(cfg):
+    return cfg['enabled'] and cfg.get('autoInsight',True) is True
+
+
 def public(cfg):
-    return {**{k:cfg[k] for k in ('enabled','base','model')}, 'has_key':bool(cfg['key'])}
+    return {**{k:cfg[k] for k in ('enabled','base','model')}, 'has_key':bool(cfg['key']),'autoInsight':cfg.get('autoInsight',True),'holdingInsight':cfg.get('holdingInsight') is True}
 
 
 def candidate(fields):
@@ -51,7 +55,11 @@ def candidate(fields):
     key = str(fields.get('key','')).strip()
     if not key and base == old['base'] and not fields.get('clear_key'):
         key = old['key']
-    cfg=dict(base=base,model=model,key=key)
+    auto=fields.get('autoInsight',old.get('autoInsight',True))
+    if not isinstance(auto,bool):raise ValueError('自动市场解读开关无效')
+    personal=fields.get('holdingInsight',base==old['base'] and old.get('holdingInsight') is True)
+    if not isinstance(personal,bool):raise ValueError('持仓解读开关无效')
+    cfg=dict(base=base,model=model,key=key,autoInsight=auto,holdingInsight=personal)
     return {**cfg,'enabled':configured(cfg)}
 
 

@@ -17,6 +17,17 @@ class BatchTests(FixtureCase):
             threading.Event().wait(.01)
         self.fail('batch did not finish')
 
+    def test_retry_preserves_original_calendar(self):
+        jobs=BatchJobs()
+        snapshot=server.batch_snapshot(dict(symbols=['sh600000','sz000001']))
+        original=server.bars
+        with patch.object(server,'bars',side_effect=lambda s:[] if s=='sz000001' else original(s)[:-1]):
+            first=self.wait(jobs,jobs.start(snapshot,60,server.batch_worker)['id'])
+        self.assertEqual(first['success'],1)
+        done=self.wait(jobs,jobs.retry(first['id'],server.batch_worker)['id'])
+        self.assertEqual(done['success'],2)
+        self.assertEqual(len({(r['begin'],r['end']) for r in done['rows']}),1)
+
     def test_actual_worker_counts_skips_failures_and_preserves_configuration(self):
         a=engine.read('account.json');a['stocks']['sz000001']['rule']='';server.store('account.json',a)
         before=(server.DATA/'account.json').read_bytes()
@@ -92,3 +103,42 @@ class BatchTests(FixtureCase):
             finally:
                 release.set()
                 self.wait(server.batch_jobs,job['id'])
+
+    def test_frozen_detail_after_retry_and_account_change(self):
+        jobs=BatchJobs()
+        original=server.bars
+        with patch.object(server,'batch_jobs',jobs):
+            with patch.object(server,'bars',side_effect=lambda s:[] if s=='sz000001' else original(s)[:-1]):
+                first=server.dispatch('/api/batch/start',dict(symbols=['sh600000','sz000001'],days=60))
+                prior=self.wait(jobs,first['id'])
+            job=self.wait(jobs,jobs.retry(first['id'],server.batch_worker)['id'])
+            with patch.object(server,'bars',side_effect=AssertionError),patch.object(server,'read',side_effect=AssertionError):
+                for row in job['rows']:
+                    detail=server.dispatch('/api/compare',dict(symbol=row['symbol'],days=60,batchId=job['id']))
+                    report=next(r for r in detail['reports'] if r['rule']==row['rule'])
+                    for key in ['total','end','begin','drawdown','fees','count','holdout']:
+                        self.assertEqual(report[key],row[key])
+                    self.assertEqual(report['end'],prior['rows'][0]['end'])
+
+    def test_known_gap_retained_and_unknown_retried(self):
+        jobs=BatchJobs()
+        original=server.bars
+        symbols=['sh600000','sh600036','sz000001']
+        def rows(s):
+            a=original(s)
+            if s==symbols[0]:a.pop(-5)
+            if s==symbols[1]:a=a[-40:]
+            if s==symbols[2]:a.pop(-3)
+            return a
+        day=original(symbols[0])[-5]['date']
+        def evidence(root,kind,online):
+            if kind=='listing':return {'600036':original(symbols[1])[-40]['date']}
+            return {'600000':[[day+'T09:30:00',day+'T15:00:00']]}
+        with patch.object(server,'bars',side_effect=rows),patch.object(server.history_evidence,'records',evidence):
+            job=self.wait(jobs,jobs.start(server.batch_snapshot(dict(symbols=symbols)),60,server.batch_worker)['id'])
+        self.assertEqual((job['excluded'],job['retryable']),(2,1))
+        with patch.object(server,'bars',side_effect=original) as fetch:
+            done=self.wait(jobs,jobs.retry(job['id'],server.batch_worker)['id'])
+            fetch.assert_called_once_with(symbols[2])
+        self.assertEqual((done['success'],done['failed'],done['excluded'],done['retryable']),(1,2,2,0))
+        with self.assertRaises(ValueError):jobs.retry(done['id'],server.batch_worker)

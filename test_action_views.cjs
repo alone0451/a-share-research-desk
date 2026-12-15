@@ -6,7 +6,13 @@ w.HTMLCanvasElement.prototype.getContext=()=>new Proxy({},{get:(o,k)=>k==='fillT
 Object.defineProperty(w.HTMLCanvasElement.prototype,'clientWidth',{get:()=>900});Object.defineProperty(w.HTMLCanvasElement.prototype,'clientHeight',{get:()=>410});
 let financialCalls=0,draftCalls=0,testDraftCalls=0,batchStarts=0,batchRetries=0,batchState=null,batchPayload=null;
 const draftRule={kind:'combo',weight:15,reduced:7,entry:{mode:'all',conditions:[{metric:'above',days:60,confirm:2}]},reduce:{mode:'all',conditions:[{metric:'below',days:20,confirm:2}]},exit:{mode:'any',conditions:[{metric:'atr_drawdown',days:20,value:3}]}};
+let savedOrder;
 const calls={};
+input.dashboard.session='trading';
+input.dashboard.prices=[input.live];
+let releasePrices,releaseQuotes;
+const pricesReady=new Promise(resolve=>releasePrices=resolve);
+const actionsReady=new Promise(resolve=>releaseQuotes=resolve);
 w.fetch=async(path,options)=>{
  calls[path]=(calls[path]||0)+1;
  if(path==='/api/batch/status')return {ok:true,json:async()=>batchState||{}};
@@ -15,16 +21,32 @@ w.fetch=async(path,options)=>{
  if(path==='/api/batch/retry'){batchRetries++;batchState={...batchState,id:'job2',status:'已完成',done:batchState.total,failed:batchState.total-1,rows:batchState.symbols.map((symbol,i)=>({symbol,name:symbol,rule:'',reason:i?'历史不足':'未绑定',skipped:!i}))};return {ok:true,json:async()=>batchState}};
  if(path==='/api/strategy/draft'){draftCalls++;return {ok:true,json:async()=>({name:'AI确认草稿',rule:draftRule,assumptions:['使用20日ATR'],missing:[],unsupported:[],executable:true})}};
  if(path==='/api/strategy/draft/test'){testDraftCalls++;return {ok:true,json:async()=>({begin:'2025-01-01',end:'2026-01-01',total:5,drawdown:3,count:2,holdout:1,buy_hold:4})}};
+ if(path==='/api/stock-order'){savedOrder=JSON.parse(options.body).symbols;return {ok:true,json:async()=>({ok:true})}}
  if(path==='/api/dashboard')return {ok:true,json:async()=>input.dashboard};
  if(path==='/api/live'){const symbol=JSON.parse(options.body).symbol;return {ok:true,json:async()=>({...input.live,symbol,closing:{...input.live.closing,symbol}})}};
- if(path==='/api/quotes')return {ok:true,json:async()=>({quotes:input.quotes||[],failed:false})};
- if(path==='/api/compare')return {ok:true,json:async()=>input.compare};
+ if(path==='/api/prices'){await pricesReady;return {ok:true,json:async()=>({quotes:input.quotes||[]})}}
+ if(path==='/api/quotes'){await actionsReady;return {ok:true,json:async()=>({quotes:input.quotes||[],failed:false})}}
+ if(path==='/api/compare')return {ok:!input.compare.error,json:async()=>input.compare};
  if(path==='/api/fundamentals'){financialCalls++;const symbol=JSON.parse(options.body).symbol;return {ok:true,json:async()=>({...input.finance,symbol,name:input.dashboard.items.find(i=>i.symbol===symbol)?.name||symbol})}};
  throw Error('Unexpected mutation or request: '+path)
 };
 for(const file of ['charts','market','financials','live','app'])vm.runInContext(fs.readFileSync('static/'+file+'.js','utf8'),dom.getInternalVMContext());
 const tick=()=>new Promise(r=>setImmediate(r));
 (async()=>{
+ await tick();
+ const slowRow=doc.querySelector('[data-s="sz000001"]');
+ assert.equal(slowRow.cells[3].textContent,'—');
+ assert.equal(slowRow.cells[4].className,'quotePending');
+ releasePrices();await tick();
+ assert.equal(slowRow.cells[3].textContent,'12.00');
+ assert.equal(slowRow.cells[4].className,'down');
+ assert.equal(slowRow.cells[5].textContent,'待更新');
+ assert.equal(w.eval('money(1234)'),'1,234.00');
+ assert.equal(w.eval('costPrice(10.2)'),'10.200');
+ assert.equal(w.eval('inputDecimal(10.2345,3)'),'10.2345');
+ assert.equal(w.quantity(1000),'1,000');
+ assert.ok(doc.querySelector('#stockPane').textContent.includes('10.000 元'));
+ releaseQuotes();
  for(let i=0;i<8;i++)await tick();
  assert.equal(doc.querySelector('#dateline'),null);
  const row=doc.querySelector('[data-s="sh600000"]'),cell=row.cells[5];
@@ -70,14 +92,14 @@ const tick=()=>new Promise(r=>setImmediate(r));
  const original=input.dashboard.items;
  input.dashboard.items=[{symbol:'test',qty:100,cost:10,price:9},{symbol:'watch',qty:0,cost:0,price:1}];
  w.paintPortfolio();
- assert.equal(card.querySelector('.value').textContent,'−¥100');
+ assert.equal(card.querySelector('.value').textContent,'−¥100.00');
  assert.ok(card.querySelector('.value').classList.contains('down'));
  assert.equal(card.querySelector('small:last-child').textContent,'持仓收益率 -10.00%');
  input.dashboard.items[0].cost=0;w.paintPortfolio();
  assert.equal(card.querySelector('.value').textContent,'—');
  assert.match(card.textContent,/待补成本/);
  input.dashboard.items=[];w.paintPortfolio();
- assert.match(card.textContent,/¥0暂无持仓/);
+ assert.match(card.textContent,/¥0\.00暂无持仓/);
  input.dashboard.items=original;w.paintPortfolio();
  // Restore a matching quote for the remaining action view checks.
  vm.runInContext('latestQuotes.clear()',dom.getInternalVMContext());
@@ -86,6 +108,20 @@ const tick=()=>new Promise(r=>setImmediate(r));
  const baseline=cell.textContent;
  const price=input.live.price.toFixed(2),change=(input.live.pct>0?'up':input.live.pct<0?'down':'');
  assert.equal(row.cells[3].textContent,price);assert.equal(row.cells[4].className,change);
+ const order=()=>[...doc.querySelectorAll('[data-s]')].map(r=>r.dataset.s);
+ const initialOrder=order(),chartBefore=doc.querySelector('#stockChart');
+ const firstStock=doc.querySelector('.stockname');
+ firstStock.dispatchEvent(new w.KeyboardEvent('keydown',{bubbles:true,altKey:true,key:'ArrowDown'}));await tick();
+ assert.deepEqual(savedOrder,[initialOrder[1],initialOrder[0],initialOrder[2]]);
+ assert.deepEqual(order(),savedOrder);
+ assert.equal(doc.querySelector('#stockChart'),chartBefore);
+ assert.ok(doc.querySelector('.split.quoteLayout'));
+ doc.querySelector('[data-sort=price]').click();
+ doc.querySelector('#defaultSort').click();
+ assert.deepEqual(order(),savedOrder);
+ doc.querySelector('#defaultSort').click();await tick();
+ assert.equal(savedOrder,null);
+ assert.deepEqual(order(),initialOrder);
  doc.querySelector('[data-sort=price]').click();
  assert.equal(doc.querySelector('[data-s="sh600000"]').cells[3].textContent,price);
  assert.equal(doc.querySelector('[data-s="sh600000"]').cells[4].className,change);
@@ -99,9 +135,33 @@ const tick=()=>new Promise(r=>setImmediate(r));
  for(let i=0;i<6;i++)await tick();
  doc.querySelector('#tryReplay').click();for(let i=0;i<6;i++)await tick();
  assert.equal(doc.querySelector('[data-s="sh600000"]').cells[5].textContent,baseline);
+ assert.match(doc.querySelector('#comparison').textContent,/扣费后.*扣费前.*费用/);
+ assert.match(doc.querySelector('.feeDetails').textContent,/累计费用.*滑点成本.*佣金.*印花税/);
  const rows=doc.querySelectorAll('[data-report]');assert.ok(rows.length>1);rows[rows.length-1].click();await tick();
  assert.equal(doc.querySelector('[data-s="sh600000"]').cells[5].textContent,baseline);
  assert.ok(doc.querySelector('#replayChart').parentNode.querySelector('[data-bs]').textContent.includes('模拟'));
+ const successful=input.compare,range=doc.querySelector('#range'),period=range.value;
+ for(const error of ['策略预热不足。还差 12 根。\n同花顺仅更新至昨日。','上市时间不足。2020-07-16 上市。']){
+   input.compare={error};
+   range.value='10y';range.onchange();await tick();
+   if(!doc.querySelector('.replayIssue').textContent.includes(error.split('。')[0])){
+     doc.querySelector('#run').click();await tick()
+   }
+   const failedCalls=calls['/api/compare'];range.onchange();await tick();
+   assert.equal(calls['/api/compare'],failedCalls);
+   assert.equal(doc.querySelector('#comparison table,#replayChart'),null);
+   assert.ok(doc.querySelector('.replayIssue').textContent.includes(error.split('。')[0]));
+   assert.equal(doc.querySelector('.replayIssue button').textContent,'改测近5年');
+   input.compare=successful;doc.querySelector('.replayIssue button').click();await tick();
+   assert.equal(w.localStorage.getItem('stockPeriod'),'10y');assert.equal(w.eval('batchDays'),'10y');
+   assert.equal(range.value,'5y');assert.ok(doc.querySelector('#comparison table'));assert.ok(doc.querySelector('#replayChart'));
+ }
+ input.compare={reports:[{reason:'沪深300均线数据不足'}]};
+ doc.querySelector('#run').click();await tick();
+ assert.equal(doc.querySelector('#comparison table,#replayChart'),null);
+ assert.match(doc.querySelector('.replayIssue').textContent,/沪深300均线数据不足/);
+ input.compare=successful;doc.querySelector('#run').click();await tick();
+ range.value=period;range.onchange();await tick();
  doc.querySelector('#quoteTab').click();for(let i=0;i<6;i++)await tick();
  assert.equal(doc.querySelector('[data-s="sh600000"]').cells[5].textContent,baseline);
  assert.equal(doc.querySelector('#closingPlan h3').textContent,'盘中预估');
@@ -131,15 +191,15 @@ const tick=()=>new Promise(r=>setImmediate(r));
  assert.equal(financialCalls,2);
  doc.querySelector('#tryReplay').click();doc.querySelector('#run').click();await tick();
  assert.equal(calls['/api/compare'],counts['/api/compare']+1);
- doc.querySelector('#quoteTab').click();doc.querySelector('#refreshLive').click();await tick();
- assert.equal(calls['/api/live'],counts['/api/live']+1);
+ doc.querySelector('#quoteTab').click();assert.ok(doc.querySelector('#refreshLive').hidden);await tick();
+ assert.equal(calls['/api/live'],counts['/api/live']);
  const ctx=dom.getInternalVMContext();
  vm.runInContext("tradingHours=()=>false;for(const entry of viewReads.values())entry.until=0",ctx);
  doc.querySelector('#financeTab').click();doc.querySelector('#quoteTab').click();await tick();
- assert.equal(calls['/api/live'],counts['/api/live']+1);
+ assert.equal(calls['/api/live'],counts['/api/live']);
  vm.runInContext("tradingHours=()=>true",ctx);
  doc.querySelector('#financeTab').click();doc.querySelector('#quoteTab').click();await tick();
- assert.equal(calls['/api/live'],counts['/api/live']+2);
+ assert.equal(calls['/api/live'],counts['/api/live']+1);
  doc.querySelector('#financeTab').click();await tick();
  doc.querySelector('[data-s="sz000001"] .stockname').click();for(let i=0;i<8;i++)await tick();
  assert.ok(doc.querySelector('#financeTab').classList.contains('on'));assert.equal(doc.querySelector('#stockChart'),null);assert.equal(doc.querySelectorAll('.financialMetric').length,6);
@@ -164,11 +224,13 @@ const tick=()=>new Promise(r=>setImmediate(r));
  pickObserved();
  assert.equal(doc.querySelector('#quoteAction'),badge);
  observer.disconnect();
- w.rememberAction({...observed,stale:true});
+ w.rememberAction({...observed,stale:true,fetch_message:'接口超时'});
+ assert.equal(badge.title,'接口超时');
  assert.equal(badge.textContent,'预估暂停');
  assert.ok(!badge.classList.contains('temporary'));
  w.rememberAction({...observed,current_action:{action:'持有',temporary:false}});
  assert.equal(badge.textContent,'收盘动作 · 持有');
+ assert.equal(badge.title,'');
  w.fetch=originalFetch;
  w.strategyDraft();
  doc.querySelector('#draftSource').value='连续两日确认趋势，入场15%，减仓到7%，ATR退出';
@@ -202,5 +264,88 @@ const tick=()=>new Promise(r=>setImmediate(r));
  doc.querySelector('#boundDays').value='10y';doc.querySelector('#boundDays').dispatchEvent(new w.Event('change'));
  assert.equal(batchStarts,1);assert.equal(doc.querySelector('#retryBatch').hidden,true);
  doc.querySelector('#close').click();w.setTimeout=originalTimeout;
+ assert.equal(doc.querySelector('#boundStep'),null);
+ const replayStock=input.dashboard.items.find(x=>x.symbol==='sh600000');
+ const bound=successful.reports[0].rule;
+ batchState={...batchState,id:'frozen',symbols,days:'5y',success:1,failed:symbols.length-1,skipped:0,retryable:0,excluded:symbols.length-1,
+   rows:[{...replayStock,...successful.reports[0],rule:bound},...symbols.filter(s=>s!==replayStock.symbol).map(symbol=>({symbol,name:'停牌',reason:'停牌记录覆盖',retryable:false}))]};
+ w.batchReplay('已选股票',symbols,{id:'frozen'});for(let i=0;i<4;i++)await tick();
+ assert.ok(doc.querySelector('#retryBatch').hidden);
+ assert.match(doc.querySelector('#batchResult').textContent,/无需重试/);
+ let replayPayload,assistantPayload;
+ w.fetch=async(path,opts)=>{
+   if(path==='/api/close/status')return {ok:true,json:async()=>({updated:'new',industryProgress:{matched:1,total:1}})};
+   if(path==='/api/ask'){assistantPayload=JSON.parse(opts.body);return {ok:true,json:async()=>({mode:'模拟',answer:'OK'})}}
+   if(path==='/api/compare'){
+     replayPayload=JSON.parse(opts.body);
+     return {ok:true,json:async()=>replayPayload.batchId?{...successful,batchRules:input.dashboard.account.rules,boundRule:bound,batchCapital:12345}:successful}
+   }
+   return originalFetch(path,opts)
+ };
+ doc.querySelector('[data-review]').click();for(let i=0;i<4;i++)await tick();
+ assert.equal(replayPayload.batchId,'frozen');
+ const visibleChart=doc.querySelector('#replayChart'),beforeSync=w.eval('result'),back=w.eval('lastBatch');
+ Object.defineProperty(doc,'hidden',{value:false,configurable:true});
+ w.eval("d.industryProgress={matched:0,total:1};d.closeUpdate={}");
+ await w.syncClose();
+ assert.equal(w.eval('result'),beforeSync);assert.equal(w.eval('lastBatch'),back);
+ assert.equal(doc.querySelector('#replayChart'),visibleChart);
+ assert.ok(w.eval('replayNeedsRefresh'));
+ w.showAssistant({enabled:true,model:'test'});
+ doc.querySelector('#askform').elements.q.value='解读';
+ doc.querySelector('#askform').dispatchEvent(new w.Event('submit',{cancelable:true}));
+ await tick();
+ assert.equal(assistantPayload.batchId,'frozen');
+ assert.equal(assistantPayload.rule,bound);assert.equal(assistantPayload.symbol,replayStock.symbol);
+ assert.equal(assistantPayload.days,'5y');assert.ok(assistantPayload.result);
+ doc.querySelector('#close').click();await tick();
+ doc.querySelector('#backBatch').click();await tick();
+ assert.ok(doc.querySelector('#modal').open);assert.ok(doc.querySelector('#batchResult'));
+ doc.querySelector('#close').click();await tick();
+ assert.match(doc.querySelector('#compareStatus').textContent,/批量快照.*严格对齐/);
+ assert.match(doc.querySelector('#trialRule').textContent,/12,345/);
+ assert.ok(doc.querySelector('#bindTrial').hidden);
+ doc.querySelector('#run').click();await tick();
+ assert.equal(replayPayload.batchId,null);assert.match(doc.querySelector('#compareStatus').textContent,/单股.*有效交易日/);
+ doc.querySelector('#quoteTab').click();await tick();
+ let copy,feeRequest;
+ w.fetch=async(path,opts)=>{
+  if(path==='/api/settings'||path==='/api/cache/status'||path==='/api/screen/status')return {ok:true,json:async()=>({})};
+  if(path==='/api/fees'){
+    feeRequest=JSON.parse(opts.body);input.dashboard.account.feeRates=feeRequest;
+    return {ok:true,json:async()=>({feeRates:feeRequest})}
+  }
+  if(path==='/api/rule'){copy=JSON.parse(opts.body);return {ok:true,json:async()=>({})}}
+  return originalFetch(path,opts)
+ };
+ const find=s=>doc.querySelector(s);
+ find('[data-page=settings]').click();await tick();await tick();
+ assert.doesNotMatch(find('#content').textContent,/拉里波幅|分钟回测|盘中策略/);
+ const rates=find('#feeForm').elements;
+ assert.match(find('#feeHint').textContent,/5.10.*10.10/);
+ rates.commission.value='2.5';rates.minimum.value='0';rates.slippage.value='0.1';
+ find('#feeForm').dispatchEvent(new w.Event('submit',{cancelable:true}));await tick();await tick();
+ assert.equal(feeRequest.commission,2.5);assert.equal(feeRequest.minimum,0);assert.equal(feeRequest.slippage,0.1);
+ assert.match(find('#feeHint').textContent,/已保存/);
+ find('#feeReset').click();assert.equal(rates.minimum.value,'5');assert.equal(feeRequest.minimum,0);
+ const base=find('#ruleBase');
+ base.value='均线趋势';base.onchange();
+ assert.equal(find('#copyRule').hidden,false);
+ find('#copyRule').click();
+ const form=find('#rule'),fields=form.elements,origin=input.dashboard.account.rules['均线趋势'];
+ for(const k of ['fast','slow','weight','stop'])assert.equal(+fields[k].value,origin[k]);
+ assert.equal(fields.maxHoldDays.value,'');
+ assert.equal(find('.advancedDaily').open,false);
+ for(const key of ['takeProfitPct','stopLossPct','trailPct','cooldownDays','marketDays'])assert.equal(fields[key].value,'');
+ fields.stopLossPct.value='5';fields.cooldownDays.value='3';
+ fields.name.value='副本';fields.fast.value='7';fields.maxHoldDays.value='12';
+ form.dispatchEvent(new w.Event('submit',{cancelable:true}));await tick();await tick();
+ assert.equal(copy.stopLossPct,'5');assert.equal(copy.cooldownDays,'3');assert.equal(copy.trailPct,undefined);
+ assert.equal(copy.saveAs,true);assert.equal(copy.fast,'7');assert.equal(copy.maxHoldDays,'12');assert.equal(copy.kind,undefined);
+ const combo=find('#ruleBase');combo.value='趋势回踩企稳';combo.onchange();find('#copyRule').click();
+ assert.ok(find('#conditions-entry'));assert.ok(find('#rule [name=maxHoldDays]'));
+ find('#close').click();
+ find('[data-page=screen]').click();await tick();
+ assert.doesNotMatch(find('#batchStrategy').textContent,/拉里波幅/);
  assert.deepEqual(errors,[]);
 })().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>w.close());

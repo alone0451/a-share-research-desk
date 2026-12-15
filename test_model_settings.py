@@ -15,6 +15,13 @@ class ModelSettingsTests(FixtureCase):
             public=dispatch('/api/settings/save',fields)
             self.assertEqual(public,dispatch('/api/settings',{}))
             self.assertNotIn('key',public)
+            self.assertTrue(public['autoInsight'])
+            self.assertFalse(public['holdingInsight'])
+            self.assertTrue(dispatch('/api/settings/save',dict(fields,holdingInsight=True))['holdingInsight'])
+            self.assertFalse(models.candidate(dict(fields,base='https://example.com'))['holdingInsight'])
+            with self.assertRaises(ValueError):models.candidate(dict(fields,holdingInsight='true'))
+            self.assertFalse(dispatch('/api/settings/save',dict(fields,autoInsight=False))['autoInsight'])
+            self.assertFalse(models.auto_insight(models.current()))
             fields['key']=''
             self.assertEqual(models.candidate(fields)['key'],'test-secret')
             with patch.object(models,'chat',return_value='OK') as chat:

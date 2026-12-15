@@ -37,12 +37,29 @@ def atr(rows, days):
                  for p,r in zip(rows[-days-1:-1],rows[-days:]))
 
 
+DAILY_LIMITS={
+    'maxHoldDays':(1,500,True),'stopLossPct':(.01,100,False),
+    'takeProfitPct':(.01,10000,False),'trailPct':(.01,100,False),
+    'marketDays':(2,200,True),'cooldownDays':(1,500,True)
+}
+
+
+def holding_limit(spec,number):
+    options={}
+    for key,bounds in DAILY_LIMITS.items():
+        value=spec.get(key)
+        if value is None or value=='':continue
+        if isinstance(value,bool):raise ValueError('高级条件须为数字')
+        options[key]=number(value,*bounds)
+    return options
+
+
 def normalize(spec, number):
     weight = number(spec['weight'], 1, 100)
     reduced = number(spec['reduced'], 0.1, weight)
     if reduced >= weight:
         raise ValueError('减仓后的目标仓位应小于入场仓位')
-    rule = dict(kind='combo', weight=weight, reduced=reduced)
+    rule = dict(kind='combo', weight=weight, reduced=reduced,**holding_limit(spec,number))
     for key in GROUPS:
         group = spec[key]
         if not isinstance(group, dict) or group.get('mode') not in ('all', 'any'):

@@ -32,6 +32,7 @@ def breadth(query):
 def market_snapshot(query):
     from concurrent.futures import ThreadPoolExecutor
     from statistics import fmean, median
+    from math import isfinite
     from urllib.request import Request, urlopen
     import json
     import re
@@ -78,9 +79,11 @@ def market_snapshot(query):
                     symbol = r['symbol']
                     if not re.fullmatch(r'(sh|sz|bj)\d{6}',symbol):
                         continue
+                    try:day=float(r.get('changepercent'))
+                    except (TypeError,ValueError):day=None
                     stocks[symbol] = dict(symbol=symbol,name=r['name'],cap=float(r.get('mktcap') or 0),
-                        day=float(r.get('changepercent') or 0),amount=float(r.get('amount') or 0),
-                        active=float(r.get('trade') or 0)>0 and float(r.get('volume') or 0)>0)
+                        day=day,amount=float(r.get('amount') or 0),
+                        active=day is not None and isfinite(day) and float(r.get('trade') or 0)>0 and float(r.get('volume') or 0)>0)
                 if len(batch)<100:
                     active.remove(ex)
             if not active:
@@ -95,8 +98,10 @@ def market_snapshot(query):
     sized = sorted((r for r in traded if r['cap']>0),key=lambda r:-r['cap'])
     if len(sized)<2000:
         raise ValueError('市值数据不足')
+    groups={}
     sizes=[]
     for name,group in [('大盘',sized[:300]),('中盘',sized[300:800]),('小盘',sized[800:])]:
+        groups.update((r["symbol"],name) for r in group)
         sizes.append(dict(name=name,count=len(group),day=fmean(r['day'] for r in group),
                           up=sum(r['day']>0 for r in group)))
     moves=[r['day'] for r in traded]
@@ -106,4 +111,5 @@ def market_snapshot(query):
     return dict(at=datetime.now(ZoneInfo('Asia/Shanghai')).isoformat(timespec='seconds'),
                 up=sum(v>0 for v in moves),down=sum(v<0 for v in moves),flat=moves.count(0),
                 distribution=distribution,sizes=sizes,boards=boards,median=median(moves),amount=sum(r['amount'] for r in traded)/1e8,
+                moves={r['symbol']:[round(r['day'],2),groups.get(r['symbol'])] for r in traded},
                 stocks={k:v['name'] for k,v in stocks.items()})
