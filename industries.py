@@ -11,6 +11,7 @@ import threading
 import time
 
 URL='https://q.10jqka.com.cn/thshy/'
+PAGE_URL='https://q.10jqka.com.cn/thshy/index/page/{}/'
 ZONE=ZoneInfo('Asia/Shanghai')
 ERRORS=(OSError,ValueError,TypeError,KeyError,IndexError,AttributeError)
 gate=threading.Lock()
@@ -115,8 +116,27 @@ def valid_directory(codes,previous=0):
     return len(codes)>=max(90,previous) and len(set(codes.values()))==len(codes)
 
 
+def list_pages(html):
+    match=re.search(r'<span[^>]*class=["\']page_info["\'][^>]*>\s*\d+\s*/\s*(\d+)\s*</span>',html)
+    try:return max(1,min(int(match.group(1)),20))
+    except (AttributeError,TypeError,ValueError):return 1
+
+
 def fetch(root,symbols,period):
-    codes,items=table(page(URL))
+    html=page(URL)
+    codes,items=table(html)
+    # The HTML pager exposes page 2 as a normal page URL; its AJAX endpoint is
+    # rejected with HTTP 401. Read the remaining pages directly so a partial
+    # first page does not leave the ranking short of its required coverage.
+    for number in range(2,list_pages(html)+1):
+        time.sleep(.35)
+        try:
+            more_codes,more_items=table(page(PAGE_URL.format(number)))
+        except ERRORS:
+            break
+        if not more_items:break
+        codes.update(more_codes)
+        items.update(more_items)
     directory=root/'industry-directory.json'
     if not items or not valid_directory(codes,len(read_cache(directory))):return {}
     write_cache(directory,codes)

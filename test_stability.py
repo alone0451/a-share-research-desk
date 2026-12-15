@@ -34,6 +34,20 @@ class StabilityTests(FixtureCase):
         industries.cover_catalog(server.DATA,catalog)
         self.assertEqual(catalog[symbols[-1]],dict(parentSector='原分类',sector='板块0'))
 
+    def test_industry_fetch_reads_second_page(self):
+        codes={'板块'+str(i):str(881000+i) for i in range(90)}
+        first={n:dict(code=c,name=n) for n,c in list(codes.items())[:50]}
+        second={n:dict(code=c,name=n) for n,c in list(codes.items())[50:]}
+        html='<span class="page_info">1/2</span>'
+        with patch.object(industries,'page',side_effect=[html,html]) as get, \
+                patch.object(industries,'table',side_effect=[(codes,first),(codes,second)]), \
+                patch.object(industries.time,'sleep'):
+            result=industries.fetch(server.DATA,[],'test')
+        self.assertEqual(len(result['rows']),90)
+        self.assertTrue(result['done'])
+        self.assertEqual(get.call_args_list[1].args[0],
+                         'https://q.10jqka.com.cn/thshy/index/page/2/')
+
     def test_resume_prior_close_once(self):
         clock=datetime(2026,12,15,9,tzinfo=ZoneInfo('Asia/Shanghai'))
         with patch.object(server,'update_tail',return_value=True) as tail,patch.object(server,'refresh_fund',return_value=True):
