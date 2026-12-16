@@ -1,5 +1,7 @@
 import ths_history
 import history_evidence
+import market_trends
+import research_dialog
 import industries
 from trading_calendar import HOLIDAYS, is_open_day, update_calendar
 import wave_replay
@@ -25,7 +27,7 @@ from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
 from combinations import normalize, lookback, holding_limit
-from strategy_ai import RESEARCH_SYSTEM, parse_draft, draft_messages, validate_rule, rule_evidence
+from strategy_ai import RESEARCH_SYSTEM, STOCK_SYSTEM, parse_draft, draft_messages, validate_rule, rule_evidence
 import model_settings as models
 import engine
 from batch_backtest import BatchJobs
@@ -183,15 +185,20 @@ ARCHIVE='closing-insights.local.json'
 def archive_close(record):
     period=record.get('period',[])
     data=record.get('response',{}).get('data')
-    if len(period)!=3 or period[1]!='收盘总结' or not data or not data.get('answer'):return
+    if len(period)!=3 or period[1] not in ('盘中解读','午间总结','收盘总结') or not data or not data.get('answer'):return
     day=period[0]
     if not re.fullmatch(r'\d{4}-\d\d-\d\d',day) or not is_open_day(datetime.fromisoformat(day).date()):return
     archive=industries.read_cache(DATA/ARCHIVE)
     entry={k:data.get(k) for k in ('generated_at','answer','portfolio','snapshot_at')}
-    if archive.get(day)==entry:return
-    archive[day]=entry
+    if record.get('baseline'):
+        entry.update(baseline=record['baseline'],scope=record['scope'],basis=data.get('basis',[]))
+    phase=period[1]
+    key=day if phase=='收盘总结' else day+' '+phase
+    if archive.get(key)==entry:return
+    archive[key]=entry
+    days=set(sorted({k[:10] for k in archive},reverse=True)[:30])
     with tempfile.NamedTemporaryFile(mode='w',dir=DATA,delete=False) as f:
-        json.dump({k:archive[k] for k in sorted(archive,reverse=True)[:30]},f,ensure_ascii=False)
+        json.dump({k:v for k,v in archive.items() if k[:10] in days},f,ensure_ascii=False)
     os.replace(f.name,DATA/ARCHIVE)
 
 
@@ -199,8 +206,9 @@ def close_history():
     with lock:
         personal=models.current().get('holdingInsight') is True
         archive=industries.read_cache(DATA/ARCHIVE)
-        return [dict(entry,date=day,portfolio=entry.get('portfolio') if personal else None)
-                for day,entry in sorted(archive.items(),reverse=True)]
+        rows=[dict({field:v for field,v in entry.items() if field not in ('baseline','scope')},date=k[:10],phase=k[11:] or '收盘总结',
+                   portfolio=entry.get('portfolio') if personal else None) for k,entry in archive.items()]
+        return sorted(rows,key=lambda r:(r['date'],r.get('generated_at') or ''),reverse=True)
 
 
 def saved_insight():
@@ -215,7 +223,6 @@ def saved_insight():
 
 
 def remember_insight(record):
-    insight_cache['auto']=record
     try:
         with tempfile.NamedTemporaryFile(mode='w',dir=DATA,delete=False) as f:
             json.dump(record,f,ensure_ascii=False)
@@ -229,6 +236,8 @@ def remember_insight(record):
 
 
 def clear_insight(purge=False):
+    if purge:
+        with research_dialog.gate:research_dialog.sessions.clear()
     if purge:(DATA/ARCHIVE).unlink(missing_ok=True)
     insight_cache.clear()
     (DATA/INSIGHT_FILE).unlink(missing_ok=True)
@@ -296,24 +305,57 @@ def portfolio_evidence(account,market,stamp):
                 basis='实际仓位按现金加持仓市值估算，缺报价且没有历史收盘时不计算。无报价时均线、盈亏及仓位截至标注的收盘日。day为快照涨跌幅，gap为相对label的百分点差。')
 
 
-def market_insight(use_model=True, *, automatic=False, retry=False):
+def current_insight(cfg,account):
+    record=saved_insight()
+    if cfg.get('enabled') and record.get('config')==insight_key(cfg,account if cfg.get('holdingInsight') else {}):
+        return record['response']['data']
+
+
+def observe_market(m):
+    # Public aggregates only. No model or personal account reads.
+    with lock:
+        book=industries.read_cache(DATA/market_trends.FILE)
+        try:
+            if market_trends.observe(book,m):store(market_trends.FILE,book)
+            return book
+        except industries.ERRORS:return {}
+
+
+def add_comparison(cfg,account,m,portfolio,context,result):
+    book=observe_market(m)
+    point=market_trends.snapshot(m,portfolio)
+    result['_baseline']=point
+    record=saved_insight()
+    previous={}
+    archive=industries.read_cache(DATA/ARCHIVE) if portfolio else {}
+    scope=insight_key(cfg,{})
+    personal=account if cfg.get('holdingInsight') else {}
+    if record.get('config')==insight_key(cfg,personal):
+        previous=dict(record['response']['data'],baseline=record.get('baseline'))
+    elif portfolio:
+        # An account edit invalidates the narrative. Only compare overlapping positions.
+        scoped=[e for e in archive.values() if isinstance(e,dict) and e.get('scope')==scope and e.get('baseline')]
+        if scoped:
+            last=max(scoped,key=lambda e:e['baseline']['at'])
+            previous=dict(baseline=last['baseline'])
+    history,labels=market_trends.compare(book,m,point,previous,portfolio)
+    if archive:
+        gaps=market_trends.relative_history(archive,scope,point)
+        if gaps:history['relative_closes']=gaps
+    if history:context['history']=history
+    if labels:result['basis']=labels
+
+
+def market_insight(use_model=True, *, manual=False):
     with insight_lock:
         cfg=models.current()
-        if automatic and not models.auto_insight(cfg):return dict(enabled=False)
-        personal=automatic and cfg.get('holdingInsight') is True
+        personal=manual and cfg.get('holdingInsight') is True
         account=read('account.json') if personal else {}
         fingerprint=insight_key(cfg,account)
         clock=datetime.now(ZoneInfo('Asia/Shanghai'))
-        if automatic:
+        if manual:
+            if not cfg.get('enabled'):return dict(enabled=False)
             day,label,half=insight_period(clock)
-            period=[day.isoformat(),label,half]
-            prior=insight_cache.get('auto') or saved_insight()
-            if prior.get('config')!=fingerprint:prior={}
-            age=clock.timestamp()-prior.get('started',0)
-            periodic=period[1]=='盘中解读'
-            if (prior.get('period')==period and (not periodic or 0<=age<1800)
-                    and not (retry and prior['response']['failed'])):
-                return dict(prior['response'],cached=True,wait=max(1,1800-age) if periodic else None)
             try:
                 market,warnings=research_market_snapshot()
                 at=datetime.fromisoformat(market['at'])
@@ -324,13 +366,14 @@ def market_insight(use_model=True, *, automatic=False, retry=False):
             except (ValueError,OSError,TypeError,KeyError,IndexError):
                 data=None
             failed=not data or not data['answer']
-            if failed:data=prior.get('response',{}).get('data')
-            response=dict(enabled=True,data=data,failed=failed,cached=False,wait=1800 if periodic else None)
-            record=dict(config=fingerprint,period=period,started=clock.timestamp(),response=response)
             with lock:
                 if models.current()!=cfg or (personal and insight_key(cfg,read('account.json'))!=fingerprint):return dict(enabled=False)
-                if failed:insight_cache['auto']=record
-                else:remember_insight(record)
+                if failed:data=current_insight(cfg,account)
+                baseline=data.pop('_baseline',None) if data else None
+                response=dict(enabled=True,data=data,failed=failed,cached=failed and bool(data))
+                if not failed:
+                    remember_insight(dict(config=fingerprint,scope=insight_key(cfg,{}),baseline=baseline,period=[day.isoformat(),label,half],
+                                          started=clock.timestamp(),response=response))
             return response
         m,warnings=research_market_snapshot()
         key=(json.dumps(m,sort_keys=True),fingerprint,bool(use_model))
@@ -395,6 +438,8 @@ def generate_insight(cfg,use_model,m,refresh_warnings,phase=None,account=None):
             if portfolio:context['portfolio']=portfolio
             if insight_key(cfg,account)!=insight_key(cfg,read('account.json')):raise ValueError('持仓已变更')
         context['analysis_period']=phase
+        try:add_comparison(cfg,account,m,portfolio,context,result)
+        except industries.ERRORS:pass  # Bad historical data must not block current analysis.
         if models.current()!=cfg:raise ValueError('模型配置已变更')
     if use_model and cfg['enabled']:
         try:
@@ -934,6 +979,7 @@ def initialize(b, account, catalog):
         keep = set(account['stocks']) | set(INDEX_CODES) | {s for s,v in catalog.items() if v['sector']=='指数'}
         store('catalog.json', {s:v for s,v in catalog.items() if s in keep})
         store('funds.json', {s:v for s,v in read('funds.json').items() if s in keep})
+        (DATA/market_trends.FILE).unlink(missing_ok=True)
         for folder in ('daily-cache','events-trades'):
             for cache in (DATA/folder).glob('*.json'):
                 code=cache.stem.split('-',1)[0]
@@ -1069,6 +1115,7 @@ def generate_strategy(b):
     if not 10<=len(source)<=8000:raise ValueError('请提供10至8000字的策略描述或粘贴材料')
     cfg=models.current()
     if not cfg['enabled']:raise ValueError('请先在设置中配置大模型')
+    if research_dialog.blocked(source):raise ValueError('请只提供股票交易策略的规则或说明。')
     return parse_draft(models.chat(cfg,draft_messages(source)),number)
 
 
@@ -1085,6 +1132,26 @@ def test_strategy_draft(b):
     start=history[-count]['open'];end=history[-1]['close']
     return {**{k:report[k] for k in ('total','gross','fees','slippage','drawdown','count','win','begin','end','days','holdout')},
             'buy_hold':round((end/start-1)*100,2),'calendar_warning':warning,'benchmark_note':'本股区间首日开盘至末日收盘价格涨跌，未计交易费用','short':short}
+
+
+def stock_cost_context(account,item,live):
+    rates=engine.normalize_fees(account.get('feeRates') or engine.DEFAULT_FEES)
+    fresh=live and not live.get('stale') and live.get('price') and live.get('at')
+    cost=item.get('cost')
+    plans={}
+    closing=engine.trade_estimate(item['price'],item['n'],rates,cost)
+    if closing:plans['closing_plan']=closing
+    if fresh:
+        action=live.get('current_action') or {}
+        latest=engine.trade_estimate(live['price'],action.get('n'),rates,cost)
+        if latest:plans['latest_plan']=dict(latest,at=live['at'],temporary=action.get('temporary'))
+    if item['qty']>0:
+        price,at=(live['price'],live['at']) if fresh else (item['price'],item['date'])
+        sale=engine.trade_estimate(price,-item['qty'],rates,cost)
+        if sale:plans['hypothetical_full_sale']=dict(sale,at=at)
+    return dict(feeRates=rates,feeSource='账户设置' if account.get('feeRates') else '系统默认',
+                feeUnits='commission 双向佣金、transfer 双向过户费、stamp 卖出印花税均为万分之。minimum 每笔最低佣金（元），slippage 单边滑点（%）。',
+                estimates=plans,estimateBasis='各方案独立，金额为元。fee 为税费合计，fill 为含滑点成交价，slippage 为滑点金额。closing_plan 对应历史收盘，latest_plan 对应有效新报价。hypothetical_full_sale 仅假设一次卖完。卖出按录入的每股成本计盈亏，不重复加买入费用。break_even_quote 为该笔股数扣费后保本所需的最低卖出报价（向上取到分），买入方案仅计算新增股数。')
 
 
 def stock_research_context(state,item):
@@ -1105,6 +1172,7 @@ def stock_research_context(state,item):
     except (OSError,ValueError,TypeError,KeyError,IndexError) as exc:
         live=None
         context['warnings'].append('实时行情未取得：'+quote_error(exc)+'；沿用标有日期的收盘数据')
+    context.update(stock_cost_context(state['account'],item,live))
     held=[s for s in state['items'] if s['qty']>0]
     quotes={}
     try:
@@ -1122,13 +1190,108 @@ def stock_research_context(state,item):
     return context
 
 
+def research_stock(symbol,names,question):
+    # A public comparison never adds a watchlist entry or includes the user's position.
+    result=dict(symbol=symbol,name=names.get(symbol,symbol))
+    try:
+        q=live_quote(symbol)
+        result.update({k:q[k] for k in ('name','price','pct','at','stale','confirmed','session') if q.get(k) is not None})
+        rows=q.get('history',[])
+    except industries.ERRORS:
+        try:rows=engine.confirmed_bars(symbol)
+        except industries.ERRORS:rows=[]
+        result['stale']=True
+        if rows:result.update(price=rows[-1]['close'],at=rows[-1]['date'])
+        else:result['warning']='没有可核验的行情'
+    closes=[r['close'] for r in rows]
+    for n in (5,20,60):
+        if len(closes)>=n:result['ma'+str(n)]=round(sum(closes[-n:])/n,3)
+        if len(closes)>n and closes[-n-1]>0:result[f'change_{n}d_pct']=round(100*(closes[-1]/closes[-n-1]-1),2)
+    try:
+        financial=financial_data(symbol,cached_only=not re.search('财报|基本面|营收|利润|业绩|现金流|盈利能力',question))
+        if financial:result['financial']={k:financial[k] for k in ('latest','analysis','stale')}
+    except industries.ERRORS:pass
+    return result
+
+
+def research_scope(topic,names,question,account):
+    context={}
+    if topic.rules:
+        context['rules']={k:account['rules'][k] for k in topic.rules if k in account['rules']}
+    if topic.symbols:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            context['stocks']=list(pool.map(lambda s:research_stock(s,names,question),topic.symbols))
+    if topic.market or topic.portfolio:
+        clock=datetime.now(ZoneInfo('Asia/Shanghai'))
+        try:
+            m,warnings=research_market_snapshot()
+            m=attach_industry(m,clock,[],True)
+        except industries.ERRORS:
+            m=dict(stocks={})
+            warnings=['市场快照暂不可用']
+        context['market']={k:m[k] for k in ('at','up','flat','down','sizes','median','amount') if k in m}
+        boards=m.get('boards',[])
+        context['market'].update(leaders=boards[:5],laggards=boards[-5:],warnings=warnings)
+        if topic.market:
+            try:context['market']['indices']=download_quotes(list(INDEX_CODES))
+            except industries.ERRORS:warnings.append('指数行情未更新')
+            flows=market_trends.flows(m)
+            if flows:
+                ranked=sorted(flows,key=flows.get,reverse=True)
+                context['market']['同花顺行业净流入亿元']=dict(at=m['industry']['at'],values={k:flows[k] for k in ranked[:5]+ranked[-5:]})
+            if m.get('at') and not warnings:
+                try:
+                    history,_=market_trends.compare(observe_market(m),m,market_trends.summary(m),{},None)
+                    if history:context['market']['history']=history
+                except industries.ERRORS:pass
+        if topic.portfolio:
+            context['portfolio']=portfolio_evidence(account,m,clock) or '当前没有持仓'
+    return context
+
+
+def research_topic(question,prior,current):
+    catalog=industries.read_cache(DATA/'catalog.json')
+    names=dict(industries.read_cache(DATA/'overview.json').get('stocks',{}))
+    if not names and online and re.search('哪只更强|哪个更强|走势对比|比较.*和',question):
+        try:names.update(snapshot().get('stocks',{}))
+        except industries.ERRORS:pass
+    names.update({s:v['name'] for s,v in catalog.items() if s not in INDEX_CODES and v.get('name')})
+    account=read('account.json') if (DATA/'account.json').exists() else dict(stocks={},rules={})
+    topic=research_dialog.resolve(question,names,account['rules'],prior,current,stock_code)
+    return topic,names,account
+
+
 def analyze(b):
-    if b.get('page') not in ('screen','settings'):
-        d=dashboard(); sym=b.get('symbol'); item=next((x for x in d['items'] if x['symbol']==sym),None)
     cfg=models.current()
-    page=b.get('page','stocks'); question=str(b['question'])[:1500].strip()
+    page=b.get('page','stocks')
+    question=str(b['question'])[:1500].strip()
     if not question:raise ValueError('请输入问题')
-    if page=='settings':
+    token=b.get('conversation')
+    topic=research_dialog.Topic()
+    turns=[]
+    current=b.get('symbol') if page=='stocks' else None
+    system=RESEARCH_SYSTEM
+    extra=False
+    if research_dialog.blocked(question):
+        return dict(mode='范围提示',answer=research_dialog.REFUSAL)
+    if cfg['enabled']:
+        prior,turns=research_dialog.restore(token,cfg)
+        topic,names,account=research_topic(question,prior,current)
+        if not research_dialog.in_scope(question,topic,turns,names,page):
+            return dict(mode='范围提示',answer=research_dialog.REFUSAL)
+        if topic.portfolio and not cfg.get('holdingInsight'):
+            return dict(mode='持仓权限',answer='请先在系统设置中勾选「允许 AI 分析持仓」并保存，再询问整个组合。')
+        extra=bool(topic.market or topic.portfolio or topic.rules or topic.symbols)
+        if topic.symbols==(current,) and not (topic.market or topic.portfolio):extra=False
+        if page=='strategy' and (topic.rules and not topic.symbols or re.search('回测|模拟成交|胜率|回撤',question)):
+            extra=False
+            topic=research_dialog.Topic()
+    if not extra and page not in ('screen','settings'):
+        d=dashboard(); sym=b.get('symbol'); item=next((x for x in d['items'] if x['symbol']==sym),None)
+    if extra:
+        context=research_scope(topic,names,question,account)
+        system=STOCK_SYSTEM if topic.symbols else RESEARCH_SYSTEM
+    elif page=='settings':
         summary='设置页可管理策略、配置模型和初始化数据。'
         context={
             '页面':'设置',
@@ -1190,7 +1353,9 @@ def analyze(b):
         elif isinstance(report,dict) and b.get('rule') and isinstance(b.get('ruleConfig'),dict):
             context['rules']={b['rule']:b['ruleConfig']}
     elif item:
+        system=STOCK_SYSTEM
         context=stock_research_context(d,item) if cfg['enabled'] else {k:v for k,v in item.items() if k not in ('history','trades')}
+        if topic.rules:context['rules']={k:d['account']['rules'][k] for k in topic.rules if k in d['account']['rules']}
         summary=f"{item['name']}截至 {item['date']} 收于 {item['price']} 元，持仓 {item['qty']} 股。"
         if item['rule'] in d['account'].get('intraday',{}):
             signal=context.get('live',{}).get('current_action') or {}
@@ -1201,13 +1366,20 @@ def analyze(b):
             context['financialAnalysis']={k:financial[k] for k in ('latest','analysis','warnings','fetched_at','sources','scope','stale')}
             summary+=' 财报截至 '+financial['latest']['date']+'：'+financial['analysis']['summary']
     else:context={};summary='请先添加股票。'
-    cfg=models.current()
     if not cfg['enabled']:
         return dict(mode='本地数据摘要',answer=summary)
-    answer=models.chat(cfg,[{'role':'system','content':RESEARCH_SYSTEM},
-                            {'role':'user','content':json.dumps(context,ensure_ascii=False)+'\n'+question}])
-    return dict(mode='模型解读',answer=answer)
-
+    if models.current()!=cfg:raise ValueError('模型配置已变更，请重新打开研究助手')
+    messages=[{'role':'system','content':research_dialog.SCOPE_SYSTEM+'\n'+system+'\n'+research_dialog.SYSTEM}]
+    for ask,reply in turns:
+        messages.extend([dict(role='user',content=ask),dict(role='assistant',content=reply)])
+    messages.append(dict(role='user',content=json.dumps(context,ensure_ascii=False)+'\n'+question))
+    answer=models.chat(cfg,messages)
+    answer=re.sub(r'<think>.*?(?:</think>|$)','',answer,flags=re.I|re.S).strip()
+    if not answer:raise ValueError('未取得模型的最终回答，请重试')
+    if '[OUT_OF_SCOPE]' in answer or answer==research_dialog.REFUSAL or research_dialog.blocked(answer):
+        return dict(mode='范围提示',answer=research_dialog.REFUSAL)
+    token=research_dialog.remember(token,cfg,topic,turns,question,answer)
+    return dict(mode='模型解读',answer=answer,conversation=token)
 
 
 scan_lock = threading.Lock()
@@ -1288,8 +1460,9 @@ def holding_comparisons(data,held):
 def overview_data(manual=False,auto=False):
     data=snapshot(manual)
     cfg=models.current()
-    enabled=models.auto_insight(cfg)
-    held=[s for s,v in read('account.json')['stocks'].items() if v['qty']>0] if enabled else []
+    enabled=cfg['enabled']
+    account=read('account.json') if enabled else {}
+    held=[s for s,v in account.get('stocks',{}).items() if v['qty']>0] if enabled else []
     legacy=bool(held and 'moves' not in data and data.get('sizes'))
     if (auto or legacy) and not manual:
         now=datetime.now(ZoneInfo('Asia/Shanghai'))
@@ -1306,6 +1479,7 @@ def overview_data(manual=False,auto=False):
                 data=dict(data,stale=True)
     clock=datetime.now(ZoneInfo('Asia/Shanghai'))
     data=attach_industry(data,clock,list(read('account.json')['stocks']),True)
+    observe_market(data)
     result=dict(data)
     ext=result.pop('industry',{})
     if ext:
@@ -1316,7 +1490,9 @@ def overview_data(manual=False,auto=False):
     result['flowChecked']=bool(ext.get('done'))
     result['coverage']=len(result.pop('stocks'))
     result.pop('moves',None)
-    result['autoInsight']=enabled
+    result['modelEnabled']=enabled
+    result['savedInsight']=current_insight(cfg,account) if enabled else None
+    result['hasHistory']=enabled and (DATA/ARCHIVE).exists()
     result['holdingInsight']=enabled and cfg.get('holdingInsight') is True
     result['holdings']=holding_comparisons(data,held)
     return result
@@ -1358,31 +1534,41 @@ def update_tail(symbol,target):
     return bars(symbol)[-1]['date']==target
 
 
-def run_close(clock,catch_up=False):
-    if is_open_day(clock.date()) and clock.strftime('%H:%M')>='15:10':
+def run_close(clock,catch_up=False,mode=None):
+    if is_open_day(clock.date()) and clock.strftime('%H:%M')>=('15:00' if mode else '15:10'):
         target=clock.date().isoformat()
     elif catch_up and (not is_open_day(clock.date()) or clock.hour<15):
         target=previous_weekday(clock.date()).isoformat()
     else:return
     with maintenance:
         symbols=list(read('account.json')['stocks'])
-        if not symbols:return
+        if not symbols and not mode:return
         daily=symbols+['sh000001','sh000300']
         state=close_status()
+        # A retry belongs to the last displayed sync job, even across the close.
+        if mode=='retry' and state.get('date'):target=state['date']
         if state.get('date')!=target:
             state=dict(date=target,attempts=0,reports=[],complete=[])
         if state.get('status')=='已完成':state['attempts']=0
-        if state['attempts']>=3 or clock.timestamp()<state.get('next',0):return
-        pending=[s for s in daily if s not in state['complete']]
-        funds=[s for s in symbols if s not in state['reports']]
-        if not pending and not funds:return
+        if not mode and (state['attempts']>=3 or clock.timestamp()<state.get('next',0)):return
+        if mode in ('force','check'):
+            state.update(complete=[],reports=[],attempts=0)
+        if mode=='retry':
+            pending=[s for s in daily if s in state.get('missing',[])]
+            funds=[s for s in symbols if s in state.get('missingReports',[])]
+        else:
+            pending=[s for s in daily if s not in state['complete']]
+            funds=[s for s in symbols if s not in state['reports']]
+        if not pending and not funds:return state
         def safe(fn,s):
             try:return fn(s)
             except industries.ERRORS:return False
-        def daily_task(s):return update_tail(s,target)
+        def daily_task(s):
+            if mode=='force':return refresh_one(s) and bars(s)[-1]['date']>=target
+            return update_tail(s,target)
         def report_task(s):
             path=DATA/'financial-cache'/(s+'.json')
-            if path.exists() and datetime.fromtimestamp(path.stat().st_mtime,clock.tzinfo).date().isoformat()>=target:
+            if mode not in ('force','retry') and path.exists() and datetime.fromtimestamp(path.stat().st_mtime,clock.tzinfo).date().isoformat()>=target:
                 view=financial_data(s,cached_only=True)
                 if view and not view['stale']:return True
             return refresh_fund(s)
@@ -1400,6 +1586,7 @@ def run_close(clock,catch_up=False):
                      missing=missing,missingReports=missing_reports,updated=clock.isoformat(),
                      next=clock.timestamp()+900 if failed else 0)
         store(CLOSE_FILE,state)
+        return state
 
 
 def industry_period(clock):
@@ -1410,21 +1597,25 @@ def industry_period(clock):
 def industry_data(clock,symbols,refresh=False):
     period=industry_period(clock)
     data=industries.read_cache(DATA/'industry-quotes.json')
+    codes=industries.read_cache(DATA/'industry-directory.json')
     try:
-        age=clock.timestamp()-datetime.fromisoformat(data['at']).timestamp()
-        expected=max(90,len(industries.read_cache(DATA/'industry-directory.json')))
-        if data['period']!=period or age< -60 or data.get('count',0)<expected:data={}
+        stamp=datetime.fromisoformat(data['at'])
+        age=(clock-stamp).total_seconds()
+        if (data['period']!=period or industries.quote_period(stamp)!=period or age< -60
+                or not industries.valid_quotes(data,codes)):data={}
     except industries.ERRORS:data={}
     live=session(clock)=='trading'
-    key=(period,tuple(sorted(symbols)))
-    due=not data or data.get('requested')!=sorted(symbols) or (live and age>=1800) or (not data.get('done') and age>120)
-    if (data and not live and (data.get('unmapped') or len(data.get('rows',{}))<data.get('count',0))
-            and not data.get('restricted') and data.get('attempts',1)<3 and age>=900):
-        due=True
-    if online and refresh and due and clock.timestamp()-industry_attempt.get(key,0)>180:
-        industry_attempt.clear()
-        industry_attempt[key]=clock.timestamp()
-        industries.request_refresh(DATA,symbols,period)
+    if online and refresh:
+        quote_due=industries.quote_period(clock)==period and (not data or live and age>=1800)
+        mapping_due=bool(set(symbols)-industries.sector_map(DATA).keys())
+        now=clock.timestamp()
+        if quote_due or mapping_due:
+            key=('quotes',period) if quote_due else ('mapping',tuple(sorted(symbols)))
+            if now-industry_attempt.get(key,0)>180 and not industries.gate.locked():
+                for k,t in list(industry_attempt.items()):
+                    if now-t>180:industry_attempt.pop(k,None)
+                industry_attempt[key]=now
+                industries.request_refresh(DATA,symbols,period if quote_due else None)
     if live and data and age>2100:return {}
     return data
 
@@ -1432,27 +1623,43 @@ def industry_data(clock,symbols,refresh=False):
 def attach_industry(m,clock,symbols,refresh=False):
     ext=industry_data(clock,symbols,refresh)
     rows=ext.get('rows',{})
-    if not rows or industry_period(clock)!=ext['period']:return m
+    if not rows or len(rows)!=ext['count'] or industry_period(clock)!=ext['period']:return m
     if industry_period(datetime.fromisoformat(m['at']))!=ext['period']:return m
     result=dict(m,industry=ext)
-    if len(rows)==ext['count']:
-        result['boards']=sorted(rows.values(),key=lambda x:-x['day'])
-        result['boardSource']='同花顺'
+    result['boards']=sorted(rows.values(),key=lambda x:-x['day'])
+    result['boardSource']='同花顺'
     return result
 
 
+def collect_market_close(clock):
+    # At most one fresh market download per close, reusing an existing close if available.
+    day=clock.date().isoformat()
+    m=industries.read_cache(DATA/'overview.json')
+    if not (m.get('at','').startswith(day) and m['at'][11:16]>='15:00'):
+        m=snapshot(True)
+    m=attach_industry(m,clock,[],True)
+    observe_market(m)
+    return bool(m.get('industry'))
+
+
 def service_tasks():
-    with lock:
-        try:archive_close(saved_insight())
-        except (OSError,ValueError,TypeError):pass
     checked=None
+    close_attempts={}
     while True:
         clock=datetime.now(ZoneInfo('Asia/Shanghai'))
         try:
-            if checked!=clock.date():
-                checked=clock.date()
-                try:update_calendar(DATA,clock.date())
-                except industries.ERRORS:pass
+            check_key=(clock.date(),clock.hour>=15)
+            if checked!=check_key:
+                new_day=checked is None or checked[0]!=clock.date()
+                checked=check_key
+                with scan_lock:
+                    pending_review=scan_state.get('status')=='已完成' and bool(scan_state.get('_errors'))
+                if pending_review:
+                    history_evidence.records(DATA,'continuous',True)
+                    with scan_lock:review_saved_failures(scan_state)
+                if new_day:
+                    try:update_calendar(DATA,clock.date())
+                    except industries.ERRORS:pass
             run_close(clock,catch_up=True)
             account=read('account.json')
             symbols=list(account['stocks'])
@@ -1460,22 +1667,22 @@ def service_tasks():
                     session(clock)=='closed' and clock.hour>=15 and is_open_day(clock.date())
                     or industry_progress(account)['matched']<len(symbols)):
                 industry_data(clock,symbols,True)
+            if online and is_open_day(clock.date()) and clock.strftime('%H:%M')>='15:10':
+                day=clock.date()
+                attempts,due=close_attempts.get(day,(0,0))
+                if attempts<3 and clock.timestamp()>=due:
+                    close_attempts={day:(attempts+1,clock.timestamp()+300)}
+                    if collect_market_close(clock):close_attempts[day]=(3,0)
         except Exception as exc:
             print('收盘任务未完成',type(exc).__name__,flush=True)
         time.sleep(60)
 
 
-def refresh_stocks():
-    with maintenance:
-        stocks=list(read('account.json')['stocks'])
-        symbols=stocks+['sh000001','sh000300']
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            failed=[s for s,ok in zip(symbols,pool.map(refresh_one,symbols)) if not ok]
-        with ThreadPoolExecutor(max_workers=6) as pool:
-            financial=sum(pool.map(refresh_fund,stocks))
-        message=f'日线更新 {len(symbols)-len(failed)}/{len(symbols)}（含两个基准指数），财报更新 {financial}/{len(stocks)}。'
-        if failed:message+='日线更新失败，保留原数据：'+'、'.join(failed[:5])+('等' if len(failed)>5 else '')
-        return {'message':message}
+def refresh_stocks(mode):
+    if mode not in ('check','retry','force'):raise ValueError('未知更新方式')
+    state=run_close(datetime.now(ZoneInfo('Asia/Shanghai')),catch_up=True,mode=mode)
+    failures=len(state.get('missing',[]))+len(state.get('missingReports',[]))
+    return dict(message=f'{failures} 项未同步，已保留可用缓存' if failures else '日线与财报已检查完成')
 
 
 PERIODS={'6m':6,'1y':12,'2y':24,'3y':36,'5y':60,'10y':120}
@@ -1872,6 +2079,50 @@ def save_scan():
         scan_state['saveError']='断点保存失败，请检查磁盘空间和写入权限'
 
 
+def confirmed_scan_limit(symbol,calendar,warmup,history,allow_fetch=False):
+    """Only verified structural limits can take a failed request out of retry."""
+    if not calendar:return ''
+    listed=history_evidence.records(DATA,'listing',allow_fetch).get(symbol[2:])
+    if listed and (not history or listed<=history[0]['date']):
+        if listed>calendar[0]:return '上市时间不足 · '+listed+' 上市'
+        if history and history[0]['date']==listed and sum(r['date']<calendar[0] for r in history)<warmup:
+            return '上市后预热不足 · '+listed+' 上市'
+    # Without bars, only a verified halt on the required cutoff explains a missing endpoint.
+    if not history or history[-1]['date']<calendar[-1]:
+        day=calendar[-1]
+        halted,continuous=history_evidence.halt_days(DATA,symbol,[day],history,allow_fetch)
+        if halted:return '停牌记录覆盖 1 日，首日 '+day
+        if continuous:return '连续停牌 · 覆盖截止日 '+day
+    return ''
+
+
+def add_short_issue(state,issue):
+    state['_short']=(state.get('_short',[])+[issue])[-5:]
+    counts=state.setdefault('gapCounts',{})
+    for tag in ('上市时间不足','停牌记录覆盖','连续停牌','数据源缺失','缺口待核实','预热不足'):
+        if tag in issue['reason']:counts[tag]=counts.get(tag,0)+1
+
+
+def review_saved_failures(state):
+    # Rebuild the retry list in memory. Keep the original dates, progress and ranking.
+    calendar=state.get('_calendar')
+    if not calendar or state.get('wave') or state.get('_pending') or state.get('status')!='已完成':return
+    for symbol,issue in list(state['_errors'].items()):
+        if not re.fullmatch(r'(?:sh|sz|bj)[0-9]{6}',symbol):continue
+        try:
+            history=json.loads((DATA/'daily-cache'/(symbol+'.json')).read_bytes())
+            history=[row for row in history if row['date']<=calendar[-1]]
+        except industries.ERRORS:history=[]
+        try:
+            reason=confirmed_scan_limit(symbol,calendar,state.get('warmup',0),history)
+        except industries.ERRORS:continue
+        if not reason:continue
+        del state['_errors'][symbol]
+        state['failed']-=1
+        state['short']+=1
+        add_short_issue(state,dict(issue,kind='short',reason=reason))
+
+
 def restore_scan():
     path=DATA/'screen-progress.json'
     if not path.exists():return
@@ -1882,6 +2133,7 @@ def restore_scan():
         if saved.get('wave') and not intraday.ENABLED:return
         if saved['status']=='扫描中':
             saved.update(status='已中断',phase='服务重启，已恢复最近断点')
+        review_saved_failures(saved)
         scan_state.clear()
         scan_state.update(saved)
     except (ValueError,OSError):
@@ -1924,19 +2176,31 @@ def evaluate_scan_stock(symbol,name,calendar,rule,capital,warmup):
         try:
             if rule.get('kind')==intraday.DEFAULT['kind'] and 'ST' in name.upper():return 'valid',None
             try:history=market_history(symbol,calendar[-1])
-            except ValueError as exc:
-                if str(exc)=='缺少基准截止日行情':
-                    why=gap_reason(symbol,[],calendar[-1:],probe=False)
-                    if '停牌记录覆盖' in why:return 'short',why
-                    raise ValueError(why or str(exc)) from exc
+            except (ValueError,OSError):
+                if rule.get('kind')!=intraday.DEFAULT['kind']:
+                    reason=confirmed_scan_limit(symbol,calendar,warmup,[],online)
+                    if reason:return 'short',reason
                 raise
             if rule.get('kind')==intraday.DEFAULT['kind']:
                 base,why=intraday.setup(history,name,scan_state['_index'],rule,lambda date: session_amount(symbol,date))
                 return 'valid',dict(base,symbol=symbol,name=name) if base else None
-            history=with_prior_bars(symbol,history,days+warmup,cancel=stop_scan,strict=True)
+            if len(history)<days+warmup or history[0]['date']>calendar[0]:
+                reason=confirmed_scan_limit(symbol,calendar,warmup,history,online)
+                if reason:return 'short',reason
+            try:history=with_prior_bars(symbol,history,days+warmup,cancel=stop_scan,strict=True)
+            except ValueError:
+                # A known suspension inside the actual coverage already rules out strict ranking.
+                covered=[day for day in calendar if history and day>=history[0]['date']]
+                if covered and calendar_gap(history[-len(covered):],covered):
+                    blockers=set()
+                    reason=gap_reason(symbol,history,covered,probe=False,blockers=blockers)
+                    if blockers:return 'short',reason
+                raise
             if stop_scan.is_set():return None
             if len(history)<days+warmup or calendar_gap(history[-days:],calendar):
-                gap=gap_reason(symbol,history,calendar,warmup,probe=False)
+                blockers=set()
+                gap=gap_reason(symbol,history,calendar,warmup,probe=False,blockers=blockers)
+                if not blockers and '数据源缺失' in gap:return 'failed',gap
                 return 'short',gap or '预热不足'
             item=scan_item(symbol,name,history,days,rule,capital,scan_state.get('_index'),scan_state.get('feeRates'))
             return ('short',item['reason']) if 'reason' in item else ('valid',item)
@@ -1960,11 +2224,7 @@ def record_scan(symbol,name,kind,value):
     if kind!='valid':
         issue=dict(symbol=symbol,name=name,reason=value,kind=kind)
         if kind=='failed':s['_errors'][symbol]=issue
-        else:
-            s['_short']=(s['_short']+[issue])[-5:]
-            counts=s.setdefault('gapCounts',{})
-            for tag in ('上市时间不足','停牌记录覆盖','数据源缺失','缺口待核实','预热不足'):
-                if tag in value:counts[tag]=counts.get(tag,0)+1
+        else:add_short_issue(s,issue)
         return
     if s.get('wave'):
         if value:
@@ -2314,7 +2574,9 @@ def dispatch(path, b):
             batch_jobs.jobs.clear()
             batch_jobs.latest=None
             return result
-    if path=='/api/refresh':return shared_refresh('stocks',refresh_stocks)
+    if path=='/api/refresh':
+        mode=b.get('mode','check')
+        return shared_refresh('stocks-'+str(mode),lambda:refresh_stocks(mode))
     if path in ('/api/test','/api/compare','/api/account','/api/watch','/api/strategy/draft/test'):
         with maintenance:return dispatch_request(path,b)
     return dispatch_request(path,b)
@@ -2362,7 +2624,9 @@ def dispatch_request(path, b):
     if path=='/api/prices':return list_quotes(b.get('symbols',[]),prices_only=True)
     if path=='/api/quotes':return list_quotes(b.get('symbols',[]))
     if path=='/api/market/insight':
-        return market_insight(b.get('use_model',True),automatic=b.get('automatic') is True,retry=b.get('retry') is True)
+        # Old tabs may still poll. Only an explicit button action can invoke the model.
+        if b.get('manual') is not True:return dict(enabled=False)
+        return shared_refresh('market-insight',lambda:market_insight(manual=True))
     if path=='/api/live':return live_quote(b['symbol'],force=b.get('retry') is True)
     if path=='/api/fundamentals':return financial_data(b['symbol'],b.get('refresh',False))
     if path=='/api/history':return chart_history(b)
@@ -2389,7 +2653,9 @@ def dispatch_request(path, b):
             if cfg!=old:clear_insight(purge=old.get('holdingInsight') is True and not cfg.get('holdingInsight'))
             return models.persist(cfg)
     if path=='/api/settings/check':
-        models.chat(models.candidate(b),[{'role':'user','content':'请回复 OK。'}])
+        candidate=models.candidate(b)
+        if not candidate['enabled']:raise ValueError('测试远程模型连接需要填写 API 密钥')
+        models.chat(candidate,[{'role':'user','content':'请回复 OK。'}])
         return {'message':'连接成功，模型已返回文本。'}
     if path=='/api/ask':result=analyze(b)
     elif path in ('/api/test','/api/compare'):

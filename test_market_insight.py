@@ -82,7 +82,7 @@ class InsightTests(FixtureCase):
         quotes=self.enterContext(patch.object(server,'list_quotes',return_value={'quotes':[
             dict(symbol='sh600000',at=self.market['at'],price=11,current_action=dict(action='减仓',temporary=True,n=-3456,sig={'reason':'跌破均线'}))]}))
         self.enterContext(patch.object(server,'financial_data',return_value=dict(latest=dict(date='2026-09-30'),analysis=dict(summary='利润改善'),stale=False)))
-        def request():return server.market_insight(automatic=True)
+        def request():return server.market_insight(manual=True)
         request()
         self.assertNotIn('portfolio',json.loads(chat.call_args.args[1][1]['content']))
         quotes.assert_not_called()
@@ -104,7 +104,7 @@ class InsightTests(FixtureCase):
         self.assertNotIn('SECRET',cache.read_text())
         self.assertEqual(cache.stat().st_mode & 0o077,0)
         server.insight_cache.clear()
-        self.assertTrue(request()['cached'])
+        self.assertEqual(server.current_insight(cfg,account)['answer'],result['answer'])
         self.assertEqual(chat.call_count,2)
         account['stocks']['sh600000']['cost']=9
         server.store('account.json',account)
@@ -127,7 +127,7 @@ class InsightTests(FixtureCase):
         self.assertIn('参考',row['label'])
         self.assertEqual(row['gap'],.8)
 
-    def test_auto_schedule_and_retry(self):
+    def test_manual_generation_and_history(self):
         clock=self.enterContext(patch.object(server,'datetime',wraps=datetime))
         cfg=dict(enabled=True,model='test')
         self.enterContext(patch.object(server.models,'current',return_value=cfg))
@@ -135,35 +135,37 @@ class InsightTests(FixtureCase):
         def at(hour,minute,retry=False):
             clock.now.return_value=datetime(2026,12,15,hour,minute,tzinfo=ZoneInfo('Asia/Shanghai'))
             self.market['at']=clock.now.return_value.isoformat()
-            return server.dispatch('/api/market/insight',dict(automatic=True,retry=retry))
-        for key,value in [('autoInsight',False),('enabled',False)]:
-            cfg[key]=value
-            self.assertFalse(at(9,30)['enabled'])
-            cfg[key]=True
+            return server.dispatch('/api/market/insight',dict(manual=True,retry=retry))
+        for params in ({},{'automatic':True},{'automatic':True,'retry':True}):
+            self.assertFalse(server.dispatch('/api/market/insight',params)['enabled'])
+        cfg['enabled']=False
+        self.assertFalse(at(9,30)['enabled'])
         chat.assert_not_called()
+        cfg.update(enabled=True,autoInsight=False)
         self.assertEqual(at(9,45)['data']['mode'],'盘中解读')
-        self.assertTrue(at(10,14)['cached'])
-        self.assertFalse(at(10,15)['cached'])
+        self.assertFalse(at(9,46)['cached'])
+        payload=json.loads(chat.call_args.args[1][1]['content'])
+        self.assertEqual(payload['history']['previous']['up_delta_pp'],0)
+        self.assertNotIn('previous_positions',payload['history'])
+        self.assertNotIn('baseline',server.close_history()[0])
         self.assertEqual(at(11,30)['data']['mode'],'午间总结')
-        self.assertTrue(at(12,59)['cached'])
-        self.assertFalse(at(13,0)['cached'])
+        self.assertEqual(at(13,0)['data']['mode'],'盘中解读')
         self.assertEqual(chat.call_count,4)
         chat.side_effect=ValueError('timeout')
         failed=at(13,30)
         self.assertTrue(failed['failed'])
         self.assertEqual(failed['data']['answer'],'首次')
-        self.assertTrue(at(13,31)['cached'])
         chat.side_effect=None
-        self.assertFalse(at(13,31,True)['failed'])
-        self.assertTrue(at(13,31,True)['cached'])
         with patch.object(server,'research_market_snapshot',return_value=({'at':'2026-12-15T14:59:59+08:00'},[])):
             self.assertTrue(at(15,0)['failed'])
-            self.assertEqual(chat.call_count,6)
+            self.assertEqual(chat.call_count,5)
         self.assertEqual(at(15,0,True)['data']['mode'],'收盘总结')
-        self.assertTrue(at(18,30)['cached'])
-        self.assertEqual(chat.call_count,7)
+        self.assertEqual([r['phase'] for r in server.close_history()],['收盘总结','盘中解读','午间总结'])
+        server.insight_cache.clear()
+        self.assertEqual(server.current_insight(cfg,{})['mode'],'收盘总结')
+        self.assertEqual(chat.call_count,6)
         cfg['model']='another'
-        self.assertFalse(at(18,31)['cached'])
+        self.assertIsNone(server.current_insight(cfg,{}))
 
     def test_model_uses_only_market_evidence_and_manual_cache(self):
         cfg=dict(enabled=True,key='PRIVATE-KEY',base='https://private.example/v1',model='test')

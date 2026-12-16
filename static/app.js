@@ -99,7 +99,8 @@ function industryLabel(){
 function closeLabel(state){
  if(!state?.date)return '交易日 15:10 起自动检查';
  const failed=(state.missing||[]).length+(state.missingReports||[]).length;
- return state.date+' · '+state.status+(failed?' · '+failed+' 项未完成':'')
+ const stamp=state.updated?.slice(0,10)===state.date?' '+state.updated.slice(11,16):'';
+ return state.date+stamp+' · '+state.status+(failed?' · '+failed+' 项未完成':'')
 }
 let syncingClose=false;
 async function syncClose(){
@@ -113,7 +114,7 @@ async function syncClose(){
   if(d!==base||updatingStocks)return;
   if(status.holidays)d.holidays=status.holidays;
   const changed=(status.updated&&status.updated!==d.closeUpdate?.updated)||status.industryProgress?.matched!==progress.matched;
-  if($('#closeUpdate'))$('#closeUpdate').textContent=closeLabel(status);
+  stockButton(status);
   if(changed){
    const latest=await api('dashboard');
    if(d!==base||updatingStocks)return;
@@ -130,44 +131,60 @@ async function syncClose(){
 setInterval(syncClose,60000);
 document.addEventListener('visibilitychange',syncClose);
 
-function stockButton(){
- const button=$('#refresh');if(!button)return;
- button.disabled=updatingStocks;
- button.textContent=updatingStocks?'正在更新…':'↻ 更新日线与财报';
- button.title='更新自选和持仓的日线、财报，以及上证指数和沪深300基准日线'
+function stockButton(state=d.closeUpdate||{}){
+ const symbols=new Set((d.items||[]).map(r=>r.symbol)),indices=['sh000001','sh000300'];
+ const missing=(state.missing||[]).filter(s=>symbols.has(s)||indices.includes(s));
+ const reports=(state.missingReports||[]).filter(s=>symbols.has(s));
+ const busy=updatingStocks||state.status==='更新中';
+ const retry=$('#retryStocks');
+ if(retry){
+  const n=missing.length+reports.length;
+  retry.hidden=!n;
+  retry.disabled=busy;
+  retry.textContent=busy?'同步中…':n+' 项同步异常 · 重试';
+  retry.title=[...missing.map(s=>s+' 日线'),...reports.map(s=>s+' 财报')].join('、');
+  retry.onclick=()=>updateStocks('retry')
+ }
+ const label=$('#closeUpdate');
+ if(!label)return;
+ label.textContent=updatingStocks?'正在检查日线与财报…':closeLabel(state);
+ const count=(list,done=[])=>list.filter(s=>done.includes(s)).length+' / '+list.length;
+ const stocks=[...symbols];
+ $('#syncCounts').textContent=state.date?'股票日线 '+count(stocks,state.complete)+'　基准指数 '+count(indices,state.complete)+'　财报 '+count(stocks,state.reports):'等待首次同步';
+ for(const mode of ['check','force']){
+  const btn=$('#'+mode+'Stocks');
+  btn.disabled=!!busy;
+  btn.onclick=()=>updateStocks(mode)
+ }
 }
-async function updateStocks(){
+async function updateStocks(mode){
  if(updatingStocks)return;
  updatingStocks=true;stockButton();
  try{
-  const response=await api('refresh',{});
+  const response=await api('refresh',{mode});
   const next=await api('dashboard');
-  result=null;lastBatch=null;
+  if(replayOpen)replayNeedsRefresh=true;
   d=next;financialResults.clear();previewCache.clear();
   for(const key of viewReads.keys())if(/^(history|compare|fundamentals)/.test(key))viewReads.delete(key);
   // Reuse this tick's prices and in-flight requests on a daily history refresh.
   seedPrices(next);
-  if(page==='stocks')render()
+  if(page==='stocks'&&!replayOpen&&!$('#modal').open)render();
+  if($('#dailyCache'))dailyCachePanel($('#dailyCache'));
   toast(response.message)
  }catch(err){toast(err.message)}
  finally{updatingStocks=false;stockButton()}
 }
-function render(){stopOverview();stopLive();stopQuoteList();if(typeof stopIndexLive==='function')stopIndexLive();document.body.dataset.view=page;
+function render(focusModel=false){stopOverview();stopLive();stopQuoteList();if(typeof stopIndexLive==='function')stopIndexLive();document.body.dataset.view=page;
 $('#title').textContent=$('nav [data-page="'+page+'"]').textContent;
 document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===page));
 $('#actions').innerHTML={
- stocks:'<button id="refresh">↻ 更新日线与财报</button><button class="primary" id="add">＋ 添加股票</button>',
- market:'<button id="historyClose">收盘回顾</button><button id="allRefresh" >↻ 更新市场概览</button>',
+ stocks:'<button id="retryStocks" hidden></button><button class="primary" id="add">＋ 添加股票</button>',
+ market:'<button id="marketInsightButton" hidden>AI 深度解读</button>',
  screen:'',
  settings:'<button class="primary" id="newrule">＋ 自定义策略</button>'
 }[page];
-if(page==='screen')screenPage();else if(page==='stocks')stocks();else if(page==='market')market();else if(page==='settings')settings();
-if($('#historyClose'))$('#historyClose').onclick=showCloseHistory;
-if($('#allRefresh'))$('#allRefresh').onclick=()=>loadOverview(true);
-if($('#refresh')){
- $('#refresh').onclick=updateStocks;
- stockButton()
-}
+if(page==='screen')screenPage();else if(page==='stocks')stocks();else if(page==='market')market();else if(page==='settings')settings(focusModel===true);
+if($('#retryStocks'))stockButton();
 if($('#add'))$('#add').onclick=()=>edit(null);if($('#newrule'))$('#newrule').onclick=()=>ruleForm()}
 let orderBy='',descending=false,savingOrder=false;
 const columns={name:'名称',symbol:'代码',price:'现价',pct:'涨跌幅',action:'当前动作'};
@@ -707,20 +724,48 @@ function assistantContext(){
   const stockSummary=item?item.date+' 收盘 '+money(item.price)+' 元，涨跌 '+pct(item.pct)+'，持仓 '+quantity(item.qty)+' 股。'+(item.rule?item.rule+' · '+item.action+'，'+(item.n==null?'数据不足，暂无法计算股数。':'计划变动 '+quantity(item.n)+' 股。'):'尚未绑定策略。'):'股票列表为空。';
   return {title:item?.name||'我的股票',summary:stockSummary+(financial?' 财报截至 '+financial.latest.date+'：'+(financial.analysis.summary||financial.analysis.headline)+(financial.stale?'当前沿用缓存，更新尚未核验。':''):'')};
 }
+function configureModel(){
+  $('#modal').close();
+  if(page!=='settings'){
+    page='settings';render(true);return
+  }
+  if($('#modelForm'))$('#modelForm').elements.model.focus()
+}
+function modelRequired(feature){
+  modal('需要配置大模型','<p>'+esc(feature)+'需要先在系统设置中配置并保存大模型（LLM）。</p><button class="primary section" id="configureModel">配置大模型</button>');
+  $('#configureModel').onclick=configureModel
+}
 function showAssistant(cfg){
   const ctx=assistantContext(), enabled=cfg.enabled;
-  const explanation=enabled&&page==='stocks'&&replayOpen&&result?.batchId?'按批量快照中的策略、费率和回测区间解读。':cfg.enabled?'已配置 '+esc(cfg.model)+'。可就当前页面自由提问，点击提问时核验最新行情，并结合持仓、绑定策略和财报；无法更新会明确标注。':'自由提问、解释信号触发原因和解读回测指标需要配置大模型。行情、板块排名、买卖计划和回测均可照常使用。';
-  modal('研究助手','<p class="foot">当前页面 · '+esc(ctx.title)+'</p><div class="assistantAnswer"><b>本地数据摘要</b><br>'+esc(ctx.summary)+'</div><p class="section">'+explanation+'</p>'+(enabled?'<form id="askform" class="section"><textarea rows="3" name="q" required placeholder="就当前页面提问"></textarea><button class="primary section">询问大模型</button></form><div id="answer" role="status"></div>':'<button class="primary section" id="configureModel">配置大模型</button>'));
-  if($('#configureModel'))$('#configureModel').onclick=()=>{$('#modal').close();if(page==='settings'&&$('#modelForm')){$('#modelForm').elements.model.focus();return}page='settings';render()};
-  if(!enabled)return;
-  const form=$('#askform');
-  form.elements.q.focus();
+  if(!enabled){
+    modal('研究助手','<p class="foot">'+esc(ctx.title)+'</p><div class="assistantAnswer"><b>本地数据摘要</b><br>'+esc(ctx.summary)+'</div><p class="section">自由提问需要先配置大模型。</p><button class="primary section" id="configureModel">配置大模型</button>');
+    $('#configureModel').onclick=configureModel;
+    return
+  }
+  const title=page==='stocks'&&!replayOpen&&selected?'当前个股 · '+ctx.title:ctx.title;
+  modal('研究助手','<div class="compactHead researchHead"><span>'+esc(title)+'</span><button class="mini" id="newChat" hidden>新建对话</button></div><div id="answer" role="log" aria-label="研究对话"></div><form id="askform"><textarea rows="3" maxlength="1500" name="q" required aria-label="研究问题" placeholder="想了解哪只股票或哪段行情？"></textarea><div class="compactHead"><small id="askStatus" role="status"></small><button class="primary">发送</button></div></form>');
+  const form=$('#askform'),input=form.elements.q,log=$('#answer'),send=form.querySelector('button'),reset=$('#newChat'),status=$('#askStatus');
+  let conversation='';
+  function line(kind,text){
+    const node=document.createElement('div');node.className=kind;node.textContent=text;
+    log.append(node);log.scrollTop=log.scrollHeight;
+    return node
+  }
+  reset.onclick=()=>{
+    conversation='';log.replaceChildren();input.value='';status.textContent='';reset.hidden=true;input.placeholder='想了解哪只股票或哪段行情？';input.focus()
+  };
+  input.focus();
   form.onsubmit=async e=>{
-    e.preventDefault();const button=form.querySelector('button'),answer=$('#answer');
-    button.disabled=true;answer.textContent='正在请求模型…';
+    e.preventDefault();
+    const question=input.value.trim();
+    if(!question||send.disabled)return;
+    send.disabled=reset.disabled=input.readOnly=true;
+    status.textContent='正在核对数据…';
+    const questionLine=line('researchQuestion',question);
+    input.value='';
     try{
-      const question=form.elements.q.value;
       const payload={page,question};
+      if(conversation)payload.conversation=conversation;
       if(page==='screen')Object.assign(payload,{mode:screenMode,filters:screenFilters()});
       if(page==='stocks'&&replayOpen){
         payload.page='strategy';
@@ -734,8 +779,19 @@ function showAssistant(cfg){
         }
       }else if(page==='stocks')payload.symbol=selected;
       const r=await api('ask',payload);
-      answer.innerHTML='<div class="assistantAnswer"><b>'+esc(r.mode)+'</b><br>'+esc(r.answer)+'</div>';
-    }catch(err){answer.textContent='模型请求失败：'+err.message+'。上方仍可查看本地摘要。'}finally{button.disabled=false}
+      if(!form.isConnected||!$('#modal').open)return;
+      conversation=r.conversation||conversation;
+      const reply=line('assistantAnswer',r.answer);
+      log.scrollTop=Math.min(log.scrollTop,reply.offsetTop);
+      reset.hidden=false;status.textContent='';input.placeholder='继续追问…'
+    }catch(err){
+      questionLine.remove();input.value=question;
+      status.textContent=err.message||'请求失败，请重试';
+      if(conversation)reset.hidden=false
+    }finally{
+      send.disabled=reset.disabled=input.readOnly=false;
+      if(form.isConnected&&$('#modal').open)input.focus()
+    }
   };
 }
 $('#ask').onclick=async()=>{
@@ -792,7 +848,7 @@ function feeSettings(host){
    finally{reset.disabled=false;for(const el of form.elements)el.disabled=false}
  }
 }
-async function settings(){
+async function settings(focusModel=false){
   const host=$('#content');host.textContent='正在读取设置…';
   let cfg;
   try{cfg=await api('settings',{})}catch(err){if(page==='settings')host.textContent=err.message;return}
@@ -802,22 +858,31 @@ async function settings(){
     '<label class="full">接口基础地址'+input('base',cfg.base,'url')+'</label>'+
     field('模型 ID',input('model',cfg.model,'text'))+field('API 密钥','<input name="key" type="password" autocomplete="new-password">')+
     '<label><span><input type="checkbox" name="clear_key" style="width:auto"> 清除已存密钥</span></label>'+
-    '<label><span><input type="checkbox" name="autoInsight" style="width:auto"> 自动市场解读</span></label>'+
-    '<small class="full">启用模型后，查看市场行情时自动解读，盘中每 30 分钟更新，午休、收盘各总结一次。默认仅发送公开行情和新闻。模型调用可能计费。</small>'+
+    '<small class="full">点击「AI 深度解读」时才向模型发送公开行情和新闻，可能产生费用。刷新行情和查看历史不会调用模型。</small>'+
     '<label class="full"><span><input type="checkbox" name="holdingInsight" style="width:auto"> 允许 AI 分析持仓</span></label>'+
-    '<small class="full">随市场解读发送持仓名称、代码、成本、仓位比例、行情、策略信号和财报摘要。不会发送股数、账户总额或自选名单。本机保留最近 30 个交易日的收盘解读。关闭持仓授权会清空回顾记录。</small>'+
-    '<p class="foot full">未配置时使用本地摘要。密钥保存在本机，免认证接口可留空。测试只发送测试文本。使用模型时，问题和当前页数据会发往所填接口，个股数据包含持仓和成本。</p><div class="inline full"><button type="button" id="checkModel">测试连接</button><button class="primary">保存设置</button><button type="button" id="clearModel">清除模型配置</button></div><p id="modelMessage" class="full" role="status"></p></form></section>';
+    '<small class="full">随市场解读发送持仓名称、代码、成本、仓位比例、行情、策略信号和财报摘要。不会发送股数、账户总额或自选名单。本机保留最近 30 个交易日的盘中、午间和收盘解读。关闭持仓授权会清空解读历史。</small>'+
+    '<p class="foot full">未配置时使用本地摘要。密钥保存在本机，免认证接口可留空。测试只发送测试文本。提问时会向所填接口发送相关数据和最近 4 轮问答。当前个股数据包含持仓和成本，组合分析需单独授权。</p><div class="inline full"><button type="button" id="checkModel">测试连接</button><button class="primary">保存设置</button><button type="button" id="clearModel">清除模型配置</button></div><p id="modelMessage" class="full" role="status"></p></form></section>';
   const dataSettings=document.createElement('div');
   dataSettings.className='dataSettings';host.append(dataSettings);
-  dataSettings.insertAdjacentHTML('beforeend','<section class="card"><div class="row"><h2>行情缓存</h2><button class="mini" id="cacheReload">刷新统计</button></div><div id="dailyCache" role="status"></div><small>仅清理自选、持仓和基准指数以外的行情缓存。保留回测断点，后续按需重新下载。</small></section>');
-  dataSettings.querySelector('#dailyCache').insertAdjacentHTML('beforebegin','<div class="compactHead"><b>收盘同步</b><small id="closeUpdate">'+esc(closeLabel(d.closeUpdate))+'</small></div><div class="compactHead"><b>行业归属</b><small id="industryProgress">'+esc(industryLabel())+'</small></div>');
+  dataSettings.insertAdjacentHTML('beforeend','<section class="card"><div class="row"><h2>数据管理</h2><button class="mini" id="cacheReload">刷新统计</button></div><div id="dailyCache" role="status"></div><small>仅清理自选、持仓和基准指数以外的行情缓存。保留回测断点，后续按需重新下载。</small></section>');
+  dataSettings.querySelector('#dailyCache').insertAdjacentHTML('beforebegin','<div class="compactHead"><b>收盘同步</b><small id="closeUpdate">'+esc(closeLabel(d.closeUpdate))+'</small></div><div class="compactHead syncTools"><small id="syncCounts"></small><div class="compactActions"><button class="mini" id="checkStocks" title="检查收盘日线和财报，只补缺失或过期数据">检查更新</button><button class="mini" id="forceStocks" title="重新请求全部自选、持仓及基准日线和个股财报">强制更新</button></div></div><div class="compactHead"><b>行业归属</b><small id="industryProgress">'+esc(industryLabel())+'</small></div>');
+  stockButton();
   $('#cacheReload').onclick=()=>dailyCachePanel($('#dailyCache'));
   dailyCachePanel($('#dailyCache'));
   dataSettings.insertAdjacentHTML('beforeend','<section class="card"><h2>数据初始化</h2><p>可清空持仓与自选，或删除未使用的个股行情及财报缓存。</p><button id="initialize">选择清理范围</button></section>');
   feeSettings(host);
   host.insertAdjacentHTML('afterbegin','<section class="card section strategySettings"><h2>策略管理</h2><div class="tools"><select id="ruleBase">'+ruleOptions(testRule)+'</select> <button id="copyRule" title="另存新策略，保留原策略和绑定">以此为模板</button> <button id="aiStrategy">自然语言生成策略</button></div><p id="ruleDesc"></p></section>');
   $('#ruleBase').onchange=()=>{const name=$('#ruleBase').value,rule=d.account.rules[name]||waveRules()[name];$('#ruleDesc').innerHTML=describeRule(rule);$('#copyRule').hidden=false};
-  $('#aiStrategy').onclick=()=>strategyDraft();
+  $('#aiStrategy').onclick=async event=>{
+    const button=event.currentTarget;
+    button.disabled=true;
+    try{
+      const saved=await api('settings',{});
+      if(!button.isConnected)return;
+      if(saved.enabled)strategyDraft();
+      else modelRequired('自然语言生成策略')
+    }catch(err){toast(err.message)}finally{button.disabled=false}
+  };
   $('#ruleBase').onchange();$('#copyRule').onclick=()=>{testRule=$('#ruleBase').value;ruleForm(d.account.rules[testRule]||waveRules()[testRule])};
   $('#newrule').onclick=()=>{testRule='';ruleForm()};
   $('#initialize').onclick=()=>{
@@ -826,16 +891,28 @@ async function settings(){
       try{await api('initialize',{choices:data.getAll('choices'),confirm:data.get('confirm')});previewCache.clear();picked.clear();lastBatch=null;result=null;testStock='';selected='';await load();$('#modal').close();toast('已完成所选清理')}catch(err){toast(err.message)}finally{button.disabled=false}};
   };
   const form=$('#modelForm'),f=form.elements,msg=$('#modelMessage');
-  function status(){f.autoInsight.checked=cfg.autoInsight!==false;f.holdingInsight.checked=cfg.holdingInsight===true;f.key.placeholder=cfg.has_key?'已配置，留空保留':'可留空（本机无需认证时）';$('#modelstatus').textContent=cfg.enabled?'模型已启用':'本地摘要'}
+  function status(){
+    $('#aiStrategy').title=cfg.enabled?'根据描述生成可编辑的策略草稿':'请先配置并保存大模型（LLM）';
+    f.holdingInsight.checked=cfg.holdingInsight===true;f.key.placeholder=cfg.has_key?'已配置，留空保留':'可留空（本机无需认证时）';$('#modelstatus').textContent=cfg.enabled?'模型已启用':'未配置大模型'}
   status();
+  if(focusModel)f.model.focus();
   f.base.oninput=()=>{if(f.base.value!==cfg.base)f.holdingInsight.checked=false};
   f.preset.onchange=()=>{const presets={deepseek:['https://api.deepseek.com',''],openai:['https://api.openai.com/v1','gpt-4o-mini'],local:['http://127.0.0.1:11434/v1','']};const v=presets[f.preset.value];if(v){f.base.value=v[0];f.base.oninput();f.model.value=v[1];f.key.value='';f.model.focus()}};
   async function act(check){
     if(!form.reportValidity())return;
-    const b={base:f.base.value,model:f.model.value,key:f.key.value,clear_key:f.clear_key.checked,autoInsight:f.autoInsight.checked,holdingInsight:f.holdingInsight.checked};
+    const b={base:f.base.value,model:f.model.value,key:f.key.value,clear_key:f.clear_key.checked,holdingInsight:f.holdingInsight.checked};
+    if(check){
+      let url;
+      try{url=new URL(b.base.trim())}catch{msg.textContent='请填写有效的接口基础地址。';f.base.focus();return}
+      if(!b.model.trim()){msg.textContent='请填写模型 ID。';f.model.focus();return}
+      const saved=cfg.has_key&&!b.clear_key&&b.base.trim().replace(/\/+$/,'')===cfg.base;
+      if(!saved&&!b.key.trim()&&!['localhost','127.0.0.1','[::1]'].includes(url.hostname)){
+        msg.textContent='测试远程模型连接需要填写 API 密钥。';f.key.focus();return
+      }
+    }
     const buttons=form.querySelectorAll('button');buttons.forEach(el=>el.disabled=true);msg.textContent=check?'正在测试连接…':'正在保存…';
     try{const r=await api(check?'settings/check':'settings/save',b);
-      if(check){msg.textContent=r.message}else{resetInsight();cfg=r;f.key.value='';f.clear_key.checked=false;status();msg.textContent='已保存，研究助手即时生效。'}
+      if(check){msg.textContent=r.message}else{resetInsight();cfg=r;f.key.value='';f.clear_key.checked=false;status();msg.textContent=cfg.enabled?'已保存，研究助手即时生效。':'已保存。请补充 API 密钥后启用大模型。'}
     }catch(err){msg.textContent=err.message}finally{buttons.forEach(el=>el.disabled=false)}
   }
   $('#clearModel').onclick=async()=>{try{await api('settings/clear',{});resetInsight();await settings();toast('已清除配置，使用本地摘要')}catch(err){msg.textContent=err.message}};

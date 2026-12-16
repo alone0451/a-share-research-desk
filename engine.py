@@ -204,6 +204,38 @@ def execution(price,n,rates):
                      fee=commission+stamp+transfer,slippage=abs(n)*abs(fill-price))
 
 
+def break_even_quote(total_cost,qty,rates):
+    # Find the first cent quote whose net sale covers the recorded cost.
+    if qty<=0 or total_cost<=0 or not math.isfinite(total_cost):return None
+    def covers(cents):
+        fill,fees=execution(cents/100,-qty,rates)
+        return fill*qty-fees['fee']>=total_cost-1e-8
+    low,high=0,max(1,math.ceil(total_cost*100/qty))
+    while not covers(high):high*=2
+    while high-low>1:
+        mid=(high+low)//2
+        if covers(mid):high=mid
+        else:low=mid
+    return high/100
+
+
+def trade_estimate(price,n,rates,cost=None):
+    if not n or not price or price<=0 or not math.isfinite(price):return None
+    fill,fees=execution(price,n,rates)
+    shares=abs(n)
+    result=dict(side='买入' if n>0 else '卖出',shares=shares,quote=price,fill=round(fill,6),
+                **{k:round(v,2) for k,v in fees.items()})
+    if n>0:
+        outlay=fill*shares+fees['fee']
+        result.update(buy_total=round(outlay,2),break_even_quote=break_even_quote(outlay,shares,rates))
+    else:
+        net=fill*shares-fees['fee']
+        result['sell_net']=round(net,2)
+        if cost and cost>0 and math.isfinite(cost):
+            result.update(net_profit=round(net-cost*shares,2),break_even_quote=break_even_quote(cost*shares,shares,rates))
+    return result
+
+
 def order(sig, price, qty, cash, capital, lot=100, rates=None):
     if sig.get('stage')=='unknown':return None
     if sig.get('stage') == 'hold':

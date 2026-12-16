@@ -290,7 +290,7 @@ function intradayChart(canvas,data){
  let hover=-1;
  function draw(){
   const w=c.clientWidth,h=c.clientHeight,k=window.devicePixelRatio||1;if(!w||!h)return;
-  c.width=w*k;c.height=h*k;ctx.scale(k,k);ctx.font='12px system-ui';
+  c.width=w*k;c.height=h*k;ctx.scale(k,k);ctx.font=chartLabelFont();
   if(!points.length){document.getElementById('intradayLegend').textContent=data.minute_message||'暂无分时';ctx.fillStyle='#63746f';ctx.fillText(data.minute_message||'暂无分时',20,30);return}
   const prices=[data.previous,...points.map(p=>p.price),...Object.values(data.levels||{})],distance=Math.max(.01,...prices.map(p=>Math.abs(p-data.previous)))*1.1;
   const low=data.previous-distance,high=data.previous+distance;

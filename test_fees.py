@@ -75,3 +75,32 @@ class FeeTests(FixtureCase):
             kind,row=server.evaluate_scan_stock(symbol,'测试',[b['date'] for b in history[-120:]],snapshot['account']['rules'][rule],snapshot['account']['capital'],30)
         self.assertEqual(kind,'valid')
         self.assertEqual(row['fees'],report['fees'])
+
+    def test_research_estimates_use_account_fees(self):
+        rates=dict(commission=.85,minimum=1,stamp=5,transfer=.1,slippage=0)
+        item=dict(price=10,qty=500,cost=9,date='2026-12-15',n=100)
+        live=dict(price=11,at='2026-12-16T10:00:00',current_action=dict(n=-200,temporary=True))
+        ctx=server.stock_cost_context(dict(feeRates=rates),item,live)
+        self.assertEqual(ctx['feeRates'],rates)
+        estimates=ctx['estimates']
+        self.assertEqual(estimates['closing_plan']['buy_total'],1001.01)
+        self.assertEqual(estimates['closing_plan']['stamp'],0)
+        self.assertEqual(estimates['closing_plan']['break_even_quote'],10.03)
+        self.assertEqual(estimates['latest_plan']['sell_net'],2197.88)
+        self.assertEqual(estimates['latest_plan']['net_profit'],397.88)
+        self.assertEqual(estimates['hypothetical_full_sale']['shares'],500)
+        stale=server.stock_cost_context({},item,dict(live,stale=True))['estimates']
+        self.assertNotIn('latest_plan',stale)
+        self.assertEqual(stale['hypothetical_full_sale']['quote'],10)
+        self.assertEqual(server.stock_cost_context({},dict(item,qty=0,n=0),None)['estimates'],{})
+
+    def test_break_even_is_minimum_cent(self):
+        for rates in (self.custom,self.zero,engine.DEFAULT_FEES):
+            for n in (100,10000):
+                result=engine.trade_estimate(23.45,n,rates)
+                fill,fees=engine.execution(23.45,n,rates)
+                outlay=fill*n+fees['fee']
+                quote=result['break_even_quote']
+                for price,expected in [(quote,True),(quote-.01,False)]:
+                    paid,costs=engine.execution(price,-n,rates)
+                    self.assertEqual(paid*n-costs['fee']>=outlay-1e-8,expected)

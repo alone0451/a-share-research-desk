@@ -1,4 +1,8 @@
 'use strict';
+// Match the actual page font on Windows, macOS and embedded WebViews.
+function chartLabelFont(){
+ return '12px '+(getComputedStyle(document.body).fontFamily||'sans-serif')
+}
 const shareFormat=new Intl.NumberFormat('zh-CN',{maximumFractionDigits:0});
 function quantity(v){return Number.isFinite(v)?shareFormat.format(v):'—'}
 function chart(id,controls=''){
@@ -52,7 +56,7 @@ function candleChart(id,rows,trades=[],date=null,onPick=null,initial=rows.length
    c.viewState={startDate:rows[start].date,count,atEnd:start+count>=rows.length};
    const w=c.clientWidth,h=c.clientHeight,k=window.devicePixelRatio||1;
    if(!w||!h)return;
-   c.width=w*k;c.height=h*k;ctx.scale(k,k);ctx.font='12px system-ui';
+   c.width=w*k;c.height=h*k;ctx.scale(k,k);ctx.font=chartLabelFont();
    const end=start+count,view=rows.slice(start,end),last=end-1,j=hover<0?last:hover,r=rows[j];
    const x=i=>56+(i-start+.5)*step;
    step=(w-65)/count;

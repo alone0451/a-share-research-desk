@@ -21,9 +21,35 @@ class MarketViews(FixtureCase):
                 patch.object(server,'refresh_fund',return_value=True) as funds, \
                 patch.object(server,'market_snapshot',side_effect=AssertionError), \
                 patch.object(server,'query',side_effect=AssertionError):
-            server.dispatch('/api/refresh',{})
+            server.dispatch('/api/refresh',{'mode':'force'})
         self.assertCountEqual([c.args[0] for c in daily.call_args_list],stocks|{'sh000001','sh000300'})
         self.assertCountEqual([c.args[0] for c in funds.call_args_list],stocks)
+
+    def test_retry_only_missing(self):
+        with patch.object(server,'update_tail',side_effect=lambda s,t:s!='sh000300') as daily,patch.object(server,'refresh_fund',return_value=True) as funds:
+            server.dispatch('/api/refresh',{'mode':'check'})
+            self.assertEqual(server.close_status()['missing'],['sh000300'])
+            daily.reset_mock()
+            funds.reset_mock()
+            daily.side_effect=None
+            daily.return_value=True
+            server.dispatch('/api/refresh',{'mode':'retry'})
+            server.dispatch('/api/refresh',{'mode':'retry'})
+            daily.assert_called_once_with('sh000300',server.close_status()['date'])
+            funds.assert_not_called()
+            self.assertEqual(server.close_status()['status'],'已完成')
+
+    def test_retry_across_close_keeps_failed_scope(self):
+        from datetime import datetime
+        state=dict(date='2026-12-14',status='部分失败',attempts=3,missing=['sh000300'],
+                   missingReports=[],complete=['sh000001']+list(engine.read('account.json')['stocks']),
+                   reports=list(engine.read('account.json')['stocks']))
+        server.store(server.CLOSE_FILE,state)
+        with patch.object(server,'update_tail',return_value=True) as daily,patch.object(server,'refresh_fund') as funds:
+            result=server.run_close(datetime(2026,12,15,15,5),mode='retry')
+            daily.assert_called_once_with('sh000300','2026-12-14')
+            funds.assert_not_called()
+            self.assertEqual(result['status'],'已完成')
 
     def test_overview_reuses_recent_data_and_preserves_last_success(self):
         from datetime import datetime,timedelta

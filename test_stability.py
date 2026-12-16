@@ -67,3 +67,46 @@ class StabilityTests(FixtureCase):
             self.assertEqual(server.cash_price(symbol),19)
             old['stale']=True
             self.assertEqual(server.cash_price(symbol),server.engine.confirmed_bars(symbol)[-1]['close'])
+
+
+class ContinuousHaltTests(FixtureCase):
+    def test_open_halt_bounds(self):
+        item=dict(SUSPEND_START_TIME='2026-12-04 09:30:00',SUSPEND_EXPIRE='连续停牌')
+        clock=datetime(2026,12,16,10)
+        self.assertEqual(evidence.continuous_window(item,clock)[1],'2026-12-15T15:00:00')
+        self.assertEqual(evidence.continuous_window(item,clock.replace(hour=15))[1],'2026-12-16T15:00:00')
+        self.assertIsNone(evidence.continuous_window(dict(item,SUSPEND_EXPIRE=''),clock))
+        self.assertIsNone(evidence.continuous_window(dict(item,SUSPEND_END_TIME='2026-12-05 10:00:00'),clock))
+        item['PREDICT_RESUME_DATE']='2026-12-08'
+        self.assertEqual(evidence.continuous_window(item,clock)[1],'2026-12-07T15:00:00')
+
+    def test_scan_and_replay_use_same_evidence(self):
+        dates=['2026-12-04','2026-12-07','2026-12-08']
+        symbol='sh603213'
+        def records(root,kind,online):
+            return {'603213':[['2026-12-04T10:00:00','2026-12-07T15:00:00']]} if kind=='continuous' else {}
+        with patch.object(evidence,'records',records):
+            for i in range(3):
+                reason=server.confirmed_scan_limit(symbol,dates[:i+1],0,[])
+                self.assertEqual('连续停牌' in reason,i==1)
+            self.assertFalse(server.confirmed_scan_limit(symbol,dates[:2],0,[dict(date=dates[1])]))
+            blockers=set()
+            msg=evidence.diagnose(server.DATA,symbol,[],dates,blockers=blockers)
+            self.assertIn('连续停牌 1 日，首日 2026-12-07',msg)
+            self.assertIn('缺口待核实 2 日',msg)
+            self.assertEqual(blockers,{'suspension'})
+            with patch.object(evidence,'verified_dates',return_value={dates[1]}):
+                self.assertFalse(server.confirmed_scan_limit(symbol,dates[:2],0,[]))
+
+    def test_restore_rechecks_only_confirmed_failures(self):
+        item=dict(SECURITY_CODE='603213',SUSPEND_START_TIME='2026-12-04 09:30:00',
+                  SUSPEND_EXPIRE='连续停牌',SUSPEND_END_TIME=None)
+        state=dict(status='已完成',_calendar=['2026-12-14'],failed=2,short=0,
+                   _errors={s:dict(symbol=s) for s in ['sh603213','sh600001']})
+        with patch.object(evidence,'fetch',return_value={'result':dict(data=[item],pages=1)}),patch.object(evidence,'datetime',wraps=datetime) as clock:
+            clock.now.return_value=datetime(2026,12,16,10)
+            evidence.records(server.DATA,'continuous',True)
+            for _ in range(2):server.review_saved_failures(state)
+        self.assertEqual((state['failed'],state['short']),(1,1))
+        self.assertEqual(list(state['_errors']),['sh600001'])
+        self.assertEqual(state['gapCounts'],{'连续停牌':1})

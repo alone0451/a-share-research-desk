@@ -15,13 +15,13 @@ class ModelSettingsTests(FixtureCase):
             public=dispatch('/api/settings/save',fields)
             self.assertEqual(public,dispatch('/api/settings',{}))
             self.assertNotIn('key',public)
-            self.assertTrue(public['autoInsight'])
+            self.assertFalse(public['autoInsight'])
             self.assertFalse(public['holdingInsight'])
             self.assertTrue(dispatch('/api/settings/save',dict(fields,holdingInsight=True))['holdingInsight'])
             self.assertFalse(models.candidate(dict(fields,base='https://example.com'))['holdingInsight'])
             with self.assertRaises(ValueError):models.candidate(dict(fields,holdingInsight='true'))
             self.assertFalse(dispatch('/api/settings/save',dict(fields,autoInsight=False))['autoInsight'])
-            self.assertFalse(models.auto_insight(models.current()))
+            self.assertFalse(dispatch('/api/settings/save',dict(fields,autoInsight=True))['autoInsight'])
             fields['key']=''
             self.assertEqual(models.candidate(fields)['key'],'test-secret')
             with patch.object(models,'chat',return_value='OK') as chat:
@@ -32,6 +32,18 @@ class ModelSettingsTests(FixtureCase):
                 self.assertEqual(chat.call_args.args[0]['model'],'test')
             self.assertEqual(models.candidate(dict(fields,base='https://example.com'))['key'],'')
             self.assertEqual(models.candidate(dict(fields,clear_key=True))['key'],'')
+
+    def test_remote_check_requires_credentials_before_request(self):
+        with patch.dict('os.environ',{},clear=True),patch.object(models,'chat') as chat:
+            fields=dict(model='test',base='https://example.org/v1',key='')
+            with self.assertRaisesRegex(ValueError,'密钥'):
+                dispatch('/api/settings/check',fields)
+            chat.assert_not_called()
+            dispatch('/api/settings/check',dict(fields,base='http://127.0.0.1:11434/v1'))
+            chat.assert_called_once()
+            dispatch('/api/settings/save',dict(fields,key='example'))
+            dispatch('/api/settings/check',fields)
+            self.assertEqual(chat.call_count,2)
 
     def test_automatic_selection_and_reset(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(models,'DATA',Path(tmp)), patch.dict('os.environ',{},clear=True):

@@ -122,24 +122,24 @@ def list_pages(html):
     except (AttributeError,TypeError,ValueError):return 1
 
 
-def fetch(root,symbols,period):
-    html=page(URL)
-    codes,items=table(html)
-    # The HTML pager exposes page 2 as a normal page URL; its AJAX endpoint is
-    # rejected with HTTP 401. Read the remaining pages directly so a partial
-    # first page does not leave the ranking short of its required coverage.
-    for number in range(2,list_pages(html)+1):
-        time.sleep(.35)
-        try:
-            more_codes,more_items=table(page(PAGE_URL.format(number)))
-        except ERRORS:
-            break
-        if not more_items:break
-        codes.update(more_codes)
-        items.update(more_items)
-    directory=root/'industry-directory.json'
-    if not items or not valid_directory(codes,len(read_cache(directory))):return {}
-    write_cache(directory,codes)
+def valid_quotes(data,codes=None):
+    try:
+        rows=data['rows']
+        if not isinstance(rows,dict) or len(rows)!=data['count'] or len(rows)<90:return False
+        if codes and set(rows)!=set(codes):return False
+        seen=set()
+        for name,row in rows.items():
+            code=row['code']
+            if not re.fullmatch(r'\d{6}',code) or code in seen or name!=row['name']:return False
+            if codes and codes[name]!=code:return False
+            seen.add(code)
+            if not all(math.isfinite(row[k]) for k in ('day','flow','amount','up','down')):return False
+            if row['amount']<=0 or min(row['up'],row['down'])<0:return False
+        return any(r['day'] for r in rows.values()) and any(r['flow'] for r in rows.values())
+    except ERRORS:return False
+
+
+def match_symbols(root,symbols,codes):
     path=root/'industry-map.json'
     known=read_cache(path)
     now=time.time()
@@ -156,12 +156,44 @@ def fetch(root,symbols,period):
                 if result:known[s]=result
             write_cache(path,known)
     mapping={s:known[s]['name'] for s in symbols if known.get(s,{}).get('name') in codes and now-known[s]['at']<60*86400}
-    result=dict(period=period,at=datetime.now(ZONE).isoformat(timespec='seconds'),count=len(codes),
+    return mapping,known
+
+
+def refresh_mapping(root,symbols):
+    codes=read_cache(root/'industry-directory.json')
+    if not codes:
+        cached=read_cache(root/'industry-quotes.json')
+        if valid_quotes(cached):codes={k:v['code'] for k,v in cached['rows'].items()}
+    if not codes:
+        codes,_=table(page(URL))
+    if valid_directory(codes):match_symbols(root,symbols,codes)
+
+
+def fetch(root,symbols,period):
+    started=datetime.now(ZONE)
+    now=time.time()
+    html=page(URL)
+    codes,items=table(html)
+    # The HTML pager exposes page 2 as a normal page URL; its AJAX endpoint is
+    # rejected with HTTP 401. Read the remaining pages directly so a partial
+    # first page does not leave the ranking short of its required coverage.
+    for number in range(2,list_pages(html)+1):
+        time.sleep(.35)
+        try:
+            more_codes,more_items=table(page(PAGE_URL.format(number)))
+        except ERRORS:
+            break
+        if not more_items:break
+        codes.update(more_codes)
+        items.update(more_items)
+    directory=root/'industry-directory.json'
+    if not items or not valid_directory(codes,len(read_cache(directory))):return {}
+    mapping,known=match_symbols(root,symbols,codes)
+    path=root/'industry-map.json'
+    result=dict(period=period,at=started.isoformat(timespec='seconds'),count=len(codes),
                 rows=items,groups=mapping,requested=sorted(symbols))
     target=root/'industry-quotes.json'
-    merge_session(read_cache(target),result,codes)
     missing=sorted(set(codes)-set(items),key=lambda name:(name not in mapping.values(),name))
-    write_cache(target,result)
     # Public detail pages are independent of the paginated list. Stop on access errors.
     failures=0
     for i,name in enumerate(missing):
@@ -182,18 +214,34 @@ def fetch(root,symbols,period):
                 result['restricted']=True
                 break
             failures+=1
-        if i%8==0:write_cache(target,result)
     write_cache(path,known)
     result['done']=True
     result['unmapped']=[s for s in symbols if s not in mapping]
-    write_cache(target,result)
+    # Reject a result that straddles a session boundary, even if every row arrived.
+    result['published']=False
+    if period and valid_quotes(result,codes) and quote_period(started)==period==quote_period(datetime.now(ZONE)):
+        result['published']=True
+        write_cache(target,result)
+        write_cache(directory,codes)
     return result
+
+
+def quote_period(clock):
+    from live_quotes import session
+    from trading_calendar import is_open_day
+    state=session(clock)
+    if state=='preopen' or not is_open_day(clock.date()):return None
+    label={'trading':'盘中解读','lunch':'午间总结','closed':'收盘总结'}[state]
+    half=clock.hour>=13 if state=='trading' else None
+    return f'{clock.date()}/{label}/{half}'
 
 
 def request_refresh(root,symbols,period):
     if not gate.acquire(False):return
     def worker():
-        try:fetch(root,symbols,period)
+        try:
+            if period and quote_period(datetime.now(ZONE))==period:fetch(root,symbols,period)
+            else:refresh_mapping(root,symbols)
         except ERRORS:pass
         finally:gate.release()
     threading.Thread(target=worker,daemon=True,name='industry-refresh').start()

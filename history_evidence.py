@@ -1,5 +1,5 @@
 """Evidence for gaps only. Never create candles, adjust prices or change the sample."""
-from datetime import datetime
+from datetime import datetime,timedelta
 import json
 import math
 import re
@@ -20,13 +20,28 @@ def fetch(url):
         return json.load(r)
 
 
+def continuous_window(item,clock):
+    # This is the last verified full session, never an inferred resumption date.
+    if item.get('SUSPEND_END_TIME') or '连续停牌' not in str(item.get('SUSPEND_EXPIRE')):return
+    try:
+        start=datetime.fromisoformat(item['SUSPEND_START_TIME'])
+        through=clock.date() if clock.hour>=15 else clock.date()-timedelta(days=1)
+        if item.get('PREDICT_RESUME_DATE'):
+            through=min(through,datetime.fromisoformat(item['PREDICT_RESUME_DATE']).date()-timedelta(days=1))
+        if start.date()<=through:return [start.isoformat(),str(through)+'T15:00:00']
+    except (KeyError,ValueError,TypeError):return
+
+
 def reports(kind):
     ipo=kind=='listing'
     params=dict(source='WEB',client='WEB',pageSize=500,sortTypes=-1,
                 sortColumns='LISTING_DATE' if ipo else 'SUSPEND_START_DATE',
                 columns='SECURITY_CODE,LISTING_DATE' if ipo else 'ALL',
                 reportName='RPTA_APP_IPOAPPLY' if ipo else 'RPT_CUSTOM_SUSPEND_DATA_INTERFACE')
-    if not ipo:params['filter']='''(MARKET="全部")(DATETIME='2014-01-01')'''
+    clock=datetime.now(ZONE)
+    if kind=='continuous':
+        params['filter']=f"""(MARKET="全部")(DATETIME='{clock.date()}')"""
+    elif not ipo:params['filter']='''(MARKET="全部")(DATETIME='2014-01-01')'''
     data={}
     for page in range(1,31):
         params['pageNumber']=page
@@ -37,6 +52,9 @@ def reports(kind):
                 day=str(item.get('LISTING_DATE',''))[:10]
                 if re.fullmatch(r'\d{4}-\d\d-\d\d',day):
                     data[code]=min(day,data.get(code,day))
+            elif kind=='continuous':
+                period=continuous_window(item,clock)
+                if period:data.setdefault(code,[]).append(period)
             else:
                 start=item.get('SUSPEND_START_TIME')
                 end=item.get('SUSPEND_END_TIME')
@@ -45,13 +63,15 @@ def reports(kind):
                 # A partial-day halt cannot explain a completely absent daily bar.
                 data.setdefault(code,[]).append([a.isoformat(),b.isoformat()])
         if page>=result['pages']:
-            if not data:raise ValueError('缺少有效记录')
+            if not data and kind!='continuous':raise ValueError('缺少有效记录')
             return data
     raise ValueError('数据分页不完整')
 
 
 def records(root,kind,online):
-    today=str(datetime.now(ZONE).date())
+    clock=datetime.now(ZONE)
+    today=str(clock.date())
+    if kind=='continuous' and clock.hour>=15:today+='-close'
     with gate:
         key=(root,kind)
         now=time.time()
@@ -68,7 +88,14 @@ def records(root,kind,online):
         except ERRORS:data={}
         if not online:return data
         try:
-            data=reports(kind)
+            fresh=reports(kind)
+            if kind=='continuous':
+                # Retain verified historical coverage when a security leaves the feed.
+                for code,windows in data.items():
+                    merged=dict(windows)
+                    merged.update(fresh.get(code,[]))
+                    fresh[code]=[list(pair) for pair in merged.items()]
+            data=fresh
             tmp=path.with_suffix('.tmp')
             tmp.write_text(json.dumps(dict(date=today,records=data)))
             tmp.replace(path)
@@ -119,6 +146,21 @@ def verified_dates(root,symbol,missing,online):
     return verified
 
 
+def halt_days(root,symbol,missing,history,online):
+    code=symbol[2:]
+    def covered(days,periods):
+        return [d for d in days if any(a<=d+'T09:30:00' and b>=d+'T15:00:00' for a,b in periods)]
+    closed=covered(missing,records(root,'suspension',online).get(code,[]))
+    remaining=sorted(set(missing)-set(closed))
+    if not remaining:return closed,[]
+    periods=records(root,'continuous',online).get(code,[])
+    if not periods:return closed,[]
+    known={row['date'] for row in history}
+    known.update(verified_dates(root,symbol,remaining,False))
+    periods=[(a,b) for a,b in periods if not any(a<=d+'T09:30:00' and d+'T15:00:00'<=b for d in known)]
+    return closed,covered(remaining,periods)
+
+
 def diagnose(root,symbol,history,calendar,warmup=0,online=False,probe=True,blockers=None):
     if not calendar:return '基准区间不足'
     present={r['date'] for r in history}
@@ -141,12 +183,11 @@ def diagnose(root,symbol,history,calendar,warmup=0,online=False,probe=True,block
                 blockers.add('listing')
                 messages.append('上市后预热不足 · '+listed+' 上市')
     if missing:
-        periods=records(root,'suspension',online).get(code,[])
-        halted=[d for d in missing if any(start<=d+'T09:30:00' and end>=d+'T15:00:00' for start,end in periods)]
-        if halted:blockers.add('suspension')
-        unresolved=sorted(set(missing)-set(halted))
+        halted,continuous=halt_days(root,symbol,missing,history,online)
+        if halted or continuous:blockers.add('suspension')
+        unresolved=sorted(set(missing)-set(halted)-set(continuous))
         traded=verified_dates(root,symbol,unresolved,online and probe)
-        for label,days in [('停牌记录覆盖',halted),('数据源缺失（原始行情有成交）',[d for d in unresolved if d in traded]),
+        for label,days in [('停牌记录覆盖',halted),('连续停牌',continuous),('数据源缺失（原始行情有成交）',[d for d in unresolved if d in traded]),
                            ('缺口待核实',[d for d in unresolved if d not in traded])]:
             if days:messages.append(f'{label} {len(days)} 日，首日 {days[0]}')
     if before<warmup and not any('上市' in m for m in messages):

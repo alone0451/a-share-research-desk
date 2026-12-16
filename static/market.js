@@ -62,7 +62,7 @@ function ranking(rows,rule,windowDays,marketWide,batchId=null){
         const notes=r.sourceNotes?.length?'<details><summary>补取记录</summary>'+esc(r.sourceNotes.join('。'))+'</details>':'';
         return '<tr><td>'+name+'</td><td class="batchReason" colspan="'+(Object.keys(columns).length-1+Number(!!marketWide))+'"><b>'+state+'</b> · '+esc(r.reason)+notes+'</td></tr>'
       }
-      return '<tr><td><button class="text-action" data-review="'+i+'">'+name+'</button></td>'+(marketWide?'':'<td>'+esc(r.rule)+'</td>')+'<td class="'+tint(r.total)+'">'+pct(r.total)+'</td>'+(minute?'':'<td>'+pct(r.gross)+'</td><td title="滑点成本 '+(r.slippage==null?'—':'¥'+money(r.slippage))+'">'+(r.fees==null?'—':money(r.fees))+'</td>')+'<td>'+pct(-r.drawdown)+'</td><td>'+pct(r.win)+'</td><td>'+(minute?'<span title="'+esc(r.warning)+'">'+esc(r.begin)+' 至 '+esc(r.end)+' · '+r.days+' 日</span>':pct(r.holdout))+'</td><td>'+r.count+'</td><td>'+r.date+' · '+esc(r.signalLabel)+'</td>'+(marketWide?'<td>'+(d.items.some(x=>x.symbol===r.symbol)?'已添加':'<button class="mini" data-watch="'+i+'">＋ 自选</button>')+'</td>':'')+'</tr>'
+      return '<tr><td><button class="text-action" data-review="'+i+'">'+name+'</button></td>'+(marketWide?'':'<td>'+esc(r.rule)+'</td>')+'<td class="'+tint(r.total)+'">'+pct(r.total)+'</td>'+(minute?'':'<td>'+pct(r.gross)+'</td><td title="滑点成本 '+(r.slippage==null?'—':'¥'+money(r.slippage))+'">'+(r.fees==null?'—':money(r.fees))+'</td>')+'<td>'+pct(-r.drawdown)+'</td><td>'+pct(r.win)+'</td><td>'+(minute?'<span title="'+esc(r.warning)+'">'+'起始日 '+esc(r.begin)+' · '+r.days+' 日</span>':pct(r.holdout))+'</td><td>'+r.count+'</td><td>'+r.date+' · '+esc(r.signalLabel)+'</td>'+(marketWide?'<td>'+(d.items.some(x=>x.symbol===r.symbol)?'已添加':'<button class="mini" data-watch="'+i+'">＋ 自选</button>')+'</td>':'')+'</tr>'
     }).join('')+'</tbody></table>';
     const previous=rows.find(r=>r.feeRates)?.feeRates;
     if(!minute&&rows.some(r=>!r.reason&&r.fees==null)){
@@ -215,12 +215,15 @@ function screenPage(){
     const total=r.retrying?r.roundTotal:r.total,done=r.retrying?r.roundDone:r.done;
     const percent=total?(100*done/total).toFixed(1)+'%':'';
     const progress=r.roundTotal&&(r.retrying||r.roundTotal!==r.total)?' · 本轮 '+r.roundDone+' / '+r.roundTotal:'';
+    const benchmark=d.indices?.find(x=>x.symbol==='sh000300')?.date;
+    const behind=r.end&&/^\d{4}-\d{2}-\d{2}$/.test(benchmark)&&benchmark>r.end;
+    const cutoff=r.end&&!r.wave?'<p class="scanCutoff"><b>扫描截至 '+esc(r.end)+'</b>'+(behind?' · 历史结果，沪深300日线已更新至 '+esc(benchmark):'')+'</p>':'';
     const gaps=Object.entries(r.gapCounts||{}).map(([label,n])=>esc(label)+' '+n+' 只');
     const issues=(r.issues||[]).map(i=>'<div>'+ (i.kind==='failed'?'失败':'跳过')+' · '+esc(i.name)+' '+esc(i.symbol)+' · '+esc(i.reason)+'</div>').join('');
-    host.innerHTML='<div class="row"><b>'+esc(r.rule)+' · '+(r.wave?'盘中候选':periodName(r.days))+' · '+esc(r.status)+'</b><b>'+percent+progress+'</b></div>'+
+    host.innerHTML='<div class="row"><b>'+esc(r.rule)+' · '+(r.wave?'盘中候选':periodName(r.days))+' · '+esc(r.status)+'</b><b>'+percent+progress+'</b></div>'+cutoff+
       '<progress '+(r.filterNote?'hidden ':'')+'aria-label="全市场回测进度" '+(total||!busy?'value="'+done+'" max="'+(total||1)+'"':'')+'></progress>'+
       '<div role="status">'+(r.total?r.done+' / '+r.total+' 只 · '+(r.wave?'入选 '+r.matched:'严格对齐交易日 · 区间完整 '+r.valid+' · 数据不足或日期不齐 '+r.short)+' · 失败 '+r.failed:'')+'</div>'+
-      (gaps.length?'<div class="foot">'+gaps.join(' · ')+'（可重叠）</div>':'')+
+      (gaps.length?'<div class="foot">'+'已分类 · '+gaps.join(' · ')+'（可重叠）</div>':'')+
       '<p class="foot">'+[r.stopping?'等待当前请求结束':r.phase,r.active?.length?'处理中 '+r.active.slice(0,2).join('、')+(r.active.length>2?' 等 '+r.active.length+' 只':''):busy&&r.latest?'最近完成 '+r.latest:'',r.elapsed?'本轮 '+Math.floor(r.elapsed/60)+' 分 '+r.elapsed%60+' 秒':'',r.savedAt?'断点 '+r.savedAt+(r.savedDone!=null?'（'+r.savedDone+' 只）':''):'',r.autoRetries?'网络自动重试 '+r.autoRetries+' 次':''].filter(Boolean).map(esc).join(' · ')+'</p>'+
       [r.error,r.saveError].filter(Boolean).map(t=>'<p role="alert">'+esc(t)+'</p>').join('')+
       (issues?'<details class="scanIssues" '+(expanded?'open':'')+'><summary>近期异常 · '+esc((r.issues[0].name||'')+' '+r.issues[0].reason)+'</summary>'+issues+'</details>':'');
@@ -279,13 +282,13 @@ async function dailyCachePanel(box,group){
 let indexWindow=120,selectedIndexCode='sh000001',indexData={};
 let overviewFailed=false;
 let lastMarketInsight=null,insightOpen=true,insightBusy=false,insightFailed=false;
-let insightPeriod='',insightNext=0,insightVersion=0;
+let insightVersion=0;
 try{insightOpen=sessionStorage.getItem('stockLab.insightOpen')!=='false'}catch{}
 function resetInsight(){
- insightVersion++;insightPeriod='';insightNext=0;
+ insightVersion++;
  lastMarketInsight=null;insightBusy=false;insightFailed=false;
  overviewPeriod='';
- if(overview)overview.autoInsight=false;
+ if(overview)overview.modelEnabled=false;
  paintInsight()
 }
 function localHoldingNote(r){
@@ -329,6 +332,7 @@ function paintHoldings(){
 function renderMarketInsight(data,host){
  host.dataset.snapshotAt=data.snapshot_at||'';
  host.innerHTML='<div class="compactHead"><b>'+esc(data.mode)+'</b><small>'+esc(data.generated_at.slice(0,16).replace('T',' '))+(data.cached?' · 已复用':'')+'</small></div>'+
+  (data.basis?.length?'<p class="foot">'+data.basis.map(esc).join(' · ')+'</p>':'')+
   (data.answer?'<div class="marketInsightAnswer"></div>':'<p class="section">'+esc(data.local.facts)+'</p><p>'+esc(data.local.style)+'</p><p>'+esc(data.local.reason)+'</p><div class="marketScenarios">'+data.local.scenarios.map(s=>'<p><b>'+esc(s.title)+'</b> · '+esc(s.text)+'</p>').join('')+'</div>')+
   (data.warnings.length?'<p class="financialWarnings">'+data.warnings.map(esc).join(' ')+'</p>':'')+
   '<section id="holdingInsight" hidden></section><details class="marketEvidence"><summary>依据与消息时点 · '+data.news.length+' 条</summary><p class="foot">'+esc('行情快照 '+(data.snapshot_at||'—')+' · 基准时间 '+(data.reference_at||'—'))+'</p>'+data.news.map(n=>'<p><a href="'+esc(/^https?:\/\//i.test(n.url)?n.url:'#')+'" target="_blank" rel="noopener noreferrer">['+esc(n.id)+'] '+esc(n.title)+'</a><small>'+esc(n.at.slice(0,16).replace('T',' '))+' · '+esc(n.source)+' · '+esc(n.timing)+'</small></p>').join('')+'</details>';
@@ -336,7 +340,7 @@ function renderMarketInsight(data,host){
   const answer=host.querySelector('.marketInsightAnswer');
   for(const line of data.answer.split('\n')){
    if(!line.trim())continue;
-   const node=document.createElement(['行情归因','资金风格','后市展望'].includes(line.trim())?'b':'p');
+   const node=document.createElement(['上次跟踪','行情归因','资金风格','后市展望'].includes(line.trim())?'b':'p');
    node.textContent=line;answer.append(node)
   }
  }
@@ -344,11 +348,23 @@ function renderMarketInsight(data,host){
 function paintInsight(){
  const host=$('#marketInsightBody'),panel=$('#marketInsightPanel');
  if(!host||!panel)return;
- panel.hidden=!overview?.autoInsight||(!lastMarketInsight&&!insightBusy&&!insightFailed);
+ const button=$('#marketInsightButton'),history=$('#historyClose');
+ if(button){
+  button.hidden=typeof overview?.modelEnabled!=='boolean';
+  button.title=overview?.modelEnabled?'使用当前行情生成解读':'请先配置并保存大模型（LLM）';
+  button.disabled=insightBusy;
+  button.textContent=insightBusy?'解读中…':lastMarketInsight?'重新解读':'AI 深度解读';
+  button.onclick=()=>overview?.modelEnabled?checkInsight():modelRequired('AI 深度解读')
+ }
+ if(history){
+  history.hidden=!overview?.hasHistory;
+  history.onclick=showCloseHistory
+ }
+ panel.hidden=!overview?.modelEnabled||(!lastMarketInsight&&!overview.hasHistory&&!insightBusy&&!insightFailed);
  panel.open=insightOpen&&!panel.hidden;
  const summary=panel.querySelector('summary');
  summary.textContent='AI 市场解读'+(insightBusy?' · 更新中':insightFailed?' · 更新失败':'');
- if(panel.hidden){host.replaceChildren();return}
+ if(panel.hidden){host.replaceChildren();host.rendered=null;return}
  if(lastMarketInsight&&host.rendered!==lastMarketInsight){
   renderMarketInsight(lastMarketInsight,host);host.rendered=lastMarketInsight
  }
@@ -371,21 +387,19 @@ function attachMarketInsight(){
  }
 }
 async function checkInsight(retry=false){
- if(!overview?.autoInsight||document.hidden||!$('#marketInsightPanel')||insightBusy)return;
- const period=quoteSession();
- if(!retry&&insightPeriod===period&&Date.now()<insightNext)return;
+ if(!overview?.modelEnabled||document.hidden||!$('#marketInsightPanel')||insightBusy)return;
  const version=insightVersion;
- insightPeriod=period;insightBusy=true;paintInsight();
+ insightBusy=true;insightFailed=false;insightOpen=true;paintInsight();
  try{
-  const response=await api('market/insight',{automatic:true,retry});
+  const response=await api('market/insight',{manual:true,retry});
   if(version!==insightVersion)return;
-  if(!response.enabled){resetInsight();return}
+  if(!response.enabled){resetInsight();if($('#marketInsightPanel'))modelRequired('AI 深度解读');return}
   if(response.data?.answer)lastMarketInsight={...response.data,cached:response.cached};
   insightFailed=response.failed;
-  insightNext=response.wait==null?Infinity:Date.now()+1000*response.wait
+  if(!response.failed)overview.hasHistory=true
  }catch{
   if(version!==insightVersion)return;
-  insightFailed=true;insightNext=Date.now()+1800000
+  insightFailed=true
  }finally{
   if(version===insightVersion){insightBusy=false;paintInsight()}
  }
@@ -411,11 +425,15 @@ function renderMarketSummary(){
  const text=$('#marketSummaryText'),meta=$('#marketSummaryMeta');if(!text)return;
  text.textContent=marketSummary(overview,indexData);
  meta.textContent=(overviewFailed?(overview?'更新失败，沿用缓存 · ':'更新失败 · '):'')+(overview?.at?'市场快照 '+overview.at.slice(0,16).replace('T',' '):'等待市场快照');
+ if(overviewFailed){
+  const retry=document.createElement('button');retry.className='mini';retry.textContent='重新获取';
+  retry.onclick=()=>{retry.disabled=true;loadOverview(true)};meta.append(' ',retry)
+ }
  meta.title='交易时段每 3 分钟更新涨跌分布、大小盘表现和行业排名。仅在日期一致时合并指数表现。'
 }
 const indexNames={sh000001:'上证指数',sz399001:'深证成指',sz399006:'创业板指',sh000300:'沪深300',sh000905:'中证500',sh000852:'中证1000'};
 function market(){
- $('#content').innerHTML='<section class="marketSummary" aria-label="市场概览摘要"><div class="compactHead"><p id="marketSummaryText" role="status">正在生成市场摘要…</p></div><small id="marketSummaryMeta"></small><details id="marketInsightPanel" hidden><summary>AI 市场解读</summary><div id="marketInsightBody" role="status"></div></details></section><div id="indices"></div><section class="card" id="indexChart"></section><div class="marketLayout"><section class="card" id="overview"></section><section class="card" id="industries"></section></div>';
+ $('#content').innerHTML='<section class="marketSummary" aria-label="市场概览摘要"><div class="compactHead"><p id="marketSummaryText" role="status">正在生成市场摘要…</p></div><small id="marketSummaryMeta"></small><details id="marketInsightPanel" hidden><summary>AI 市场解读</summary><button class="mini" id="historyClose" hidden>解读历史</button><div id="marketInsightBody" role="status"></div></details></section><div id="indices"></div><section class="card" id="indexChart"></section><div class="marketLayout"><section class="card" id="overview"></section><section class="card" id="industries"></section></div>';
  for(const i of d.indices)if(i.history?.length&&(!indexData[i.symbol]?.length||indexData[i.symbol].at(-1).date<i.date))indexData[i.symbol]=i.history;
  renderIndices();renderMarketSummary();attachMarketInsight();loadIndices();attachOverview()
 }
@@ -484,7 +502,9 @@ function drawIndustries(m){
    next.click();next.focus()
   }
  });
- host.querySelector('#industryTabs small').textContent=complete?'同花顺 · '+m.flowTotal+' 行业 · '+m.flowAt.slice(11,16):flow?'':'新浪行业';
+ const stamp=(complete?m.flowAt:m.boards?.length?m.at:'')||'';
+ const dateLabel=stamp?' · '+stamp.slice(0,16).replace('T',' '):'';
+ host.querySelector('#industryTabs small').textContent=complete?'同花顺 · '+m.flowTotal+' 行业'+dateLabel:flow?'':'新浪行业'+dateLabel;
  if(flow&&!complete){
   const progress=m.flowTotal?'（'+(m.flows?.length||0)+'/'+m.flowTotal+'）':'';
   panel.innerHTML='<p role="status">'+(m.flowPending?'正在同步行业资金数据':(m.flowChecked||m.flows?.length)?'行业数据不完整，暂不排名':'暂无行业资金数据')+esc(progress)+'</p>';
@@ -503,24 +523,24 @@ function drawIndustries(m){
 }
 
 async function showCloseHistory(){
- modal('收盘回顾','<div id="closeHistory">正在读取本地解读…</div>');
+ modal('解读历史','<div id="closeHistory">正在读取本地解读…</div>');
  const host=$('#closeHistory');
  try{
   const records=await api('market/history',{});
   if(!host.isConnected)return;
-  if(!records.length){host.textContent='暂无记录。生成收盘解读后会在本机保留最近 30 个交易日的结果。';return}
-  host.innerHTML='<div class="compactHead"><select aria-label="解读日期">'+records.map((r,i)=>'<option value="'+i+'">'+esc(r.date)+'</option>').join('')+'</select><small>本地记录 · '+records.length+' 天</small></div><article></article>';
+  if(!records.length){host.textContent='暂无记录。本机保留最近 30 个有解读记录的交易日。';return}
+  host.innerHTML='<div class="compactHead"><select aria-label="解读日期">'+records.map((r,i)=>'<option value="'+i+'">'+esc(r.date+' · '+(r.phase||'收盘总结')+' '+(r.generated_at||'').slice(11,16))+'</option>').join('')+'</select><small>本地记录 · '+records.length+' 份</small></div><article></article>';
   const select=host.querySelector('select');
   select.onchange=()=>{
    const entry=records[select.selectedIndex],p=entry.portfolio;
    const article=host.querySelector('article');
-   article.innerHTML='<div class="marketInsightAnswer">'+esc(entry.answer)+'</div>'+
+   article.innerHTML=(entry.basis?.length?'<p class="foot">'+entry.basis.map(esc).join(' · ')+'</p>':'')+'<div class="marketInsightAnswer">'+esc(entry.answer)+'</div>'+
      (p?.summary?'<b>组合观察</b><p>'+esc(p.summary)+'</p>':'')+
      Object.entries(p?.notes||{}).map(([code,note])=>'<p><b>'+esc(p.names?.[code]||code)+'</b>　'+esc(note)+'</p>').join('');
    article.scrollTop=0
   };
   select.onchange()
- }catch{host.textContent='读取收盘解读失败，请稍后重试。'}
+ }catch{host.textContent='读取解读历史失败，请稍后重试。'}
 }
 
 const overviewInterval=180000;
@@ -537,17 +557,12 @@ function attachOverview(){
 }
 function checkOverview(){
  clearTimeout(overviewTimer);
- const btn=$('#allRefresh');
- if(!btn||page!=='market')return;
- btn.title='更新市场涨跌分布、成交额、大小盘表现和行业排名。交易时段每 3 分钟自动更新。';
- btn.disabled=!!overviewRequest;
- btn.textContent=overviewRequest?'正在更新…':'↻ 更新市场概览';
+ if(page!=='market'||!$('#overview'))return;
  if(overviewRequest||document.hidden)return;
  const period=quoteSession(),active=tradingHours()&&!period.endsWith('/closed');
  if(!overviewPeriod||period!==overviewPeriod||(active&&Date.now()>=overviewNext)||(overview?.flowPending&&Date.now()>=flowNext)){
   loadOverview();return
  }
- if(!overview?.flowPending||lastMarketInsight||!tradingHours()&&overview?.flowChecked)checkInsight();
  // Wake at session boundaries without fetching while the market is idle.
  overviewTimer=setTimeout(checkOverview,active?Math.min(15000,overviewNext-Date.now()):15000)
 }
@@ -559,9 +574,11 @@ function loadOverview(manual=false){
  const weekday=new Date(period.slice(0,10)).getUTCDay();
  const auto=!manual&&(typeof isMarketDay==='function'?isMarketDay(period.slice(0,10)):weekday>0&&weekday<6)&&!period.endsWith('/before');
  overviewRequest=api('overview',{refresh:manual,auto}).then(data=>{
-  if(overview&&(!data.autoInsight&&overview.autoInsight||data.holdingInsight!==overview.holdingInsight||
+  if(overview&&(!data.modelEnabled&&overview.modelEnabled||data.holdingInsight!==overview.holdingInsight||
      (data.holdingInsight&&JSON.stringify(data.holdings?.map(r=>r.symbol))!==JSON.stringify(overview.holdings?.map(r=>r.symbol)))))resetInsight();
   flowNext=Date.now()+14000;overview=data;overviewFailed=!!data.stale;
+  if(!lastMarketInsight&&!insightBusy&&data.modelEnabled&&data.savedInsight?.answer)
+   lastMarketInsight={...data.savedInsight,cached:true};
   const at=Date.parse(data.at);
   overviewNext=overviewFailed||!Number.isFinite(at)||at>Date.now()||Date.now()-at>=overviewInterval?
     Date.now()+overviewInterval:at+overviewInterval+1000
@@ -572,8 +589,8 @@ function loadOverview(manual=false){
   overviewRequest=null;overviewPeriod=period;
   const current=$('#overview');if(!current||page!=='market')return;
   if(overview)renderOverview(overview,current);
-  else current.textContent='市场数据暂不可用，请点击更新市场概览重试。';
-  renderMarketSummary();paintHoldings();checkOverview()
+  else current.textContent='市场数据暂不可用。';
+  renderMarketSummary();paintInsight();checkOverview()
  });
  checkOverview();
  return overviewRequest

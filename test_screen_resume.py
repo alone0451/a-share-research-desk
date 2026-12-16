@@ -93,3 +93,33 @@ class ScreenResume(FixtureCase):
             for i in (2,1):
                 self.assertEqual(server.market_history('sh600000',self.rows[-i]['date'])[-1],self.rows[-i])
             download.assert_called_once()
+
+    def test_skip_verified_limits_before_backfill_and_recover_saved_failures(self):
+        import json
+        calendar=[r['date'] for r in self.rows[-60:]]
+        first=self.rows[-70]['date']
+        def records(root,kind,online):
+            if kind=='listing':return {'600000':calendar[3],'600036':first}
+            return {'000001':[[calendar[-1]+'T09:30:00',calendar[-1]+'T15:00:00']]}
+        errors={s:dict(symbol=s,name=name,reason='补取失败',kind='failed') for s,name in self.names.items()}
+        errors['sh601000']=dict(symbol='sh601000',name='未知',kind='failed',reason='网络失败')
+        folder=server.DATA/'daily-cache'
+        folder.mkdir(exist_ok=True)
+        (folder/'sh600036.json').write_text(json.dumps(self.rows[-70:]))
+        state=dict(status='已完成',_rule={},_capital=1,days=60,_calendar=calendar,warmup=30,
+                   _errors=errors,_short=[],failed=4,short=2,valid=5,done=11,total=11,leaders=[dict(symbol='sh601001')])
+        path=server.DATA/'screen-progress.json'
+        path.write_text(json.dumps(state))
+        before=path.read_bytes()
+        with patch.object(server.history_evidence,'records',records),patch.object(server,'with_prior_bars',side_effect=AssertionError):
+            for s in self.names:
+                with patch.object(server,'market_history',side_effect=(lambda symbol,end:self.rows[-70:]) if s=='sh600036' else ValueError('未取得完整日线')):
+                    kind,why=server.evaluate_scan_stock(s,'测试',calendar,{},100000,30)
+                    self.assertEqual(kind,'short')
+            server.restore_scan()
+            server.review_saved_failures(server.scan_state)
+        result=server.scan_view()
+        self.assertEqual((result['done'],result['valid'],result['short'],result['failed']),(11,5,5,1))
+        self.assertEqual(list(server.scan_state['_errors']),['sh601000'])
+        self.assertEqual(result['leaders'][0]['symbol'],'sh601001')
+        self.assertEqual(path.read_bytes(),before)
