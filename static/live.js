@@ -77,6 +77,41 @@ function portfolioTotals(){
  const updated=quotes.filter(q=>q.at&&!q.cached&&!q.confirmed).length;
  return {mv,cash,total,profit,profitRate,missing,weight:total>0?100*mv/total:null,updated,cached,closed:held.length-updated-cached,count:held.length};
 }
+function paintStockMetrics(totals,loading){
+ const panel=document.querySelector('#stockMetrics');
+ if(!panel)return;
+ const stock=d.items.find(x=>x.symbol===panel.dataset.symbol);
+ if(!stock)return;
+ const quote=displayQuote(stock),day=quote.at?.slice(0,10)||stock.date;
+ const ready=!pendingPrices.has(stock.symbol)&&Number.isFinite(quote.price)&&quote.price>0;
+ // Use only sessions before the quote, so today's close is never counted twice.
+ const prior=stock.history.filter(row=>row.date<day);
+ function put(id,text,title,color=''){
+  const el=panel.querySelector('#'+id);
+  el.textContent=text;el.className=color;el.parentElement.title=title
+ }
+ if(!stock.qty){
+  for(const n of [5,20,60,120]){
+   const base=prior.at(-n);
+   const change=ready&&base?.close>0?(quote.price/base.close-1)*100:null;
+   put('move'+n,pct(change),!ready?'等待报价':base?base.date+' 收盘至 '+day+' 最新价':'可用日线不足',tint(change))
+  }
+  return
+ }
+ const cost=Number.isFinite(stock.cost)&&stock.cost>0?stock.cost:null;
+ put('holdingCost',cost?costPrice(cost)+' 元':'—',cost?'每股持仓成本':'未填写持仓成本');
+ const start=stock.buyDate?prior.findIndex(row=>row.date===stock.buyDate):-1;
+ const age=stock.buyDate&&stock.buyDate===day?1:start<0?null:prior.length-start+1;
+ put('holdingAge',age?age+' 天':'—',!stock.buyDate?'未填写本轮首次买入日':age?'从 '+stock.buyDate+' 起按个股交易日计算，买入日计第 1 天':'日线未覆盖本轮首次买入日');
+ put('currentWeight',ready&&!loading&&totals.total>0?money(100*stock.qty*quote.price/totals.total)+'%':'—','当前持仓市值占账户总资产的比例');
+ const basis=stock.qty*cost;
+ if(!ready||!basis){
+  put('stockProfit','—',cost?'等待报价':'未填写持仓成本');return
+ }
+ const profit=Math.round((stock.qty*quote.price-basis)*100)/100;
+ const amount=(profit>0?'+':profit<0?'−':'')+'¥'+money(Math.abs(profit));
+ put('stockProfit',amount+'（'+pct(100*profit/basis)+'）','当前持仓市值减去持仓成本，收益率按持仓成本计算',tint(profit))
+}
 function paintPortfolio(){
  if(typeof d==='undefined'||!d)return;
  const box=document.querySelector('.stats');if(!box)return;
@@ -86,11 +121,7 @@ function paintPortfolio(){
  cards[0].querySelector('.value').textContent=loading?'—':'¥'+money(t.total);
  cards[1].querySelector('.value').textContent=loading?'—':'¥'+money(t.mv);
  cards[1].querySelector('small:last-child').textContent=loading?'正在同步持仓报价…':'总仓位 '+(t.weight==null?'—':t.weight.toFixed(2)+'%')+(t.updated?' · 实时 '+t.updated:'')+(t.cached?' · 缓存 '+t.cached:'')+(t.closed?' · 收盘 '+t.closed:'');
- const weight=document.querySelector('#currentWeight');
- if(weight){
-  const item=d.items.find(x=>x.symbol===weight.dataset.symbol);
-  weight.textContent=!loading&&item&&t.total>0?money(100*item.qty*displayQuote(item).price/t.total)+'%':'—'
- }
+ paintStockMetrics(t,loading);
  cards[2].querySelector('.value').textContent='¥'+money(t.cash);
  if(cards[3]){
   const amount=cards[3].querySelector('.value'),note=cards[3].querySelector('small:last-child');
@@ -357,11 +388,18 @@ function attachLive(stock){
    signal.textContent=next.signal_message;
    if(typeof applyClosingAction==='function')applyClosingAction(stock,next.closing,next.history);
    if(typeof closingPlan==='function'){
-    const plan=$('#closingPlan'),html=closingPlan(stock,next.stale?null:next.current_action);
+    const action=next.stale?null:next.current_action;
+    const plan=$('#closingPlan'),html=closingPlan(stock,action?{...action,at:action.at||next.at}:null);
     if(plan&&planHTML!==html){
-     const open=plan.querySelector('details')?.open;
-     plan.outerHTML=html;planHTML=html;const updated=$('#closingPlan');
-     if(open&&updated.querySelector('details'))updated.querySelector('details').open=true
+     const help=plan.querySelector('details'),scroll=help?.querySelector('div')?.scrollTop||0;
+     const focus=help?.contains(document.activeElement)?document.activeElement.tagName:null;
+     plan.outerHTML=html;planHTML=html;
+     const updated=$('#closingPlan details');
+     if(updated&&help?.open){
+      updated.open=true;
+      updated.querySelector('div').scrollTop=scroll
+     }
+     if(updated&&focus)updated.querySelector(focus==='SUMMARY'?'summary':'div')?.focus({preventScroll:true})
     }
    }
    if($('#previewStatus'))$('#previewStatus').textContent=next.signal_message;

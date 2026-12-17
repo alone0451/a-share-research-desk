@@ -56,6 +56,30 @@ const tick=()=>new Promise(r=>setImmediate(r));
  assert.ok(doc.querySelector('#closingPlan').textContent.includes(input.live.current_action.action));
  const reason=doc.querySelector('#closingPlan .actionReason');
  assert.ok(reason.textContent.includes(input.live.current_action.sig.reason));
+ const testPlan=(qty,n,action,sig,temporary)=>{
+   const stock={...input.dashboard.items[0],qty,n,action,sig,date:'2026-12-17',rule:'均线趋势'};
+   const node=doc.createElement('div');
+   node.innerHTML=w.closingPlan(stock,temporary?{action,n,sig,temporary,at:'2026-12-17T10:44:39+08:00'}:null);
+   return node
+ };
+ for(const live of [true,false]){
+   const idle=testPlan(0,0,'观察',{stage:'exit',fraction:0,reason:'股价低于60日均线'},live);
+   assert.equal(idle.querySelector('time').textContent,live?'10:44:39':'2026-12-17');
+   assert.equal(idle.querySelector('.kv'),null);
+   assert.match(idle.querySelector('.actionReason').textContent,/已空仓/);
+   assert.match(idle.querySelector('details').textContent,/策略资金基准.*交易单位.*收盘动作.*2026-12-17/);
+   idle.querySelector('details').remove();
+   assert.doesNotMatch(idle.textContent,/资金基准|计划变动|未收盘/);
+   assert.equal(testPlan(100,0,'持有',{stage:'hold'},live).querySelector('.kv'),null);
+   for(const change of [100,-100,-200]){
+     const node=testPlan(200,change,change>0?'加仓':change===-200?'清仓':'减仓',{stage:change===-100?'reduce':'entry',fraction:0.07,reason:'条件成立'},live);
+     const cells=node.querySelectorAll('.kv>div');
+     assert.equal(cells.length,3);
+     assert.equal(cells[0].querySelector('small').textContent,change===-100?'仓位上限':'目标仓位');
+     assert.equal(cells[2].textContent,'调整后持仓'+(200+change)+' 股')
+   }
+   assert.match(testPlan(100,null,'待核实',{stage:'unknown',reason:'请核对持仓成本'},live).querySelector('.actionReason').textContent,/核对持仓成本/);
+ }
  const cap={stage:'reduce',fraction:.07,reason:'股价低于20日均线'};
  assert.match(w.actionReason(cap,0,100),/未超过上限，无需减仓/);
  assert.match(w.actionReason(cap,-100,800),/触发减仓规则/);
@@ -105,6 +129,30 @@ const tick=()=>new Promise(r=>setImmediate(r));
  vm.runInContext('latestQuotes.clear()',dom.getInternalVMContext());
  w.rememberQuote(input.live);
  for(const q of input.quotes||[])w.rememberQuote(q);
+ // Closing and live prices must count the same trading day only once.
+ const oldItems=input.dashboard.items;
+ const fake={symbol:'testMetric',qty:100,cost:10,price:12,date:'2026-12-09',buyDate:'2026-12-07',
+   history:['01','02','03','04','07','08','09'].map((dd,i)=>({date:'2026-12-'+dd,close:9+i}))};
+ const panel=doc.querySelector('#stockMetrics'),html=panel.outerHTML;
+ input.dashboard.items=[fake];
+ panel.outerHTML=w.stockMetrics(fake);w.paintPortfolio();
+ const value=id=>doc.getElementById(id).textContent;
+ assert.equal(value('holdingAge'),'3 天');
+ assert.equal(value('holdingCost'),'10.000 元');
+ assert.equal(value('stockProfit'),'+¥200.00（+20.00%）');
+ w.rememberQuote({symbol:fake.symbol,price:9,pct:-25,at:'2026-12-10T10:00:00+08:00'});
+ assert.equal(value('stockProfit'),'−¥100.00（-10.00%）');
+ assert.equal(value('holdingAge'),'4 天');
+ fake.buyDate='';fake.cost=0;w.paintPortfolio();
+ assert.equal(value('holdingAge'),'—');assert.equal(value('stockProfit'),'—');
+ fake.qty=0;doc.querySelector('#stockMetrics').outerHTML=w.stockMetrics(fake);w.paintPortfolio();
+ assert.equal(value('move5'),'-18.18%');assert.equal(value('move20'),'—');
+ assert.equal(doc.querySelectorAll('#stockMetrics>div').length,4);
+ fake.history.push({date:'2026-12-10',close:9});w.paintPortfolio();
+ assert.equal(value('move5'),'-18.18%');
+ w.rememberQuote({symbol:fake.symbol,price:11,pct:0,at:'2026-12-10T10:15:00+08:00'});
+ assert.equal(value('move5'),'0.00%');
+ doc.querySelector('#stockMetrics').outerHTML=html;input.dashboard.items=oldItems;w.paintPortfolio();
  const baseline=cell.textContent;
  const price=input.live.price.toFixed(2),change=(input.live.pct>0?'up':input.live.pct<0?'down':'');
  assert.equal(row.cells[3].textContent,price);assert.equal(row.cells[4].className,change);
@@ -147,7 +195,12 @@ const tick=()=>new Promise(r=>setImmediate(r));
  sorted.click();assert.equal(sorted.parentElement.getAttribute('aria-sort'),'ascending');
  assert.equal(doc.querySelector('#comparison .current'),selected);
  doc.querySelector('[data-return="total"]').click();
+ assert.ok(!doc.querySelector('#tradeLog').open);
+ assert.match(doc.querySelector('#trialMeta').textContent,/买入持有/);
+ doc.querySelector('#trialFees').click();
+ assert.ok(doc.querySelector('#modal').open);
  assert.match(doc.querySelector('.feeDetails').textContent,/累计费用.*滑点成本.*佣金.*印花税/);
+ doc.querySelector('#close').click();
  const rows=doc.querySelectorAll('[data-report]');assert.ok(rows.length>1);rows[rows.length-1].click();await tick();
  assert.equal(doc.querySelector('[data-s="sh600000"]').cells[5].textContent,baseline);
  assert.ok(doc.querySelector('#replayChart').parentNode.querySelector('[data-bs]').textContent.includes('模拟'));
@@ -314,7 +367,9 @@ const tick=()=>new Promise(r=>setImmediate(r));
  assert.ok(doc.querySelector('#modal').open);assert.ok(doc.querySelector('#batchResult'));
  doc.querySelector('#close').click();await tick();
  assert.match(doc.querySelector('#compareStatus').textContent,/批量快照.*严格对齐/);
- assert.match(doc.querySelector('#trialRule').textContent,/12,345/);
+ doc.querySelector('#trialRule').click();
+ assert.match(doc.querySelector('#mb').textContent,/12,345/);
+ doc.querySelector('#close').click();
  assert.ok(doc.querySelector('#bindTrial').hidden);
  doc.querySelector('#run').click();await tick();
  assert.equal(replayPayload.batchId,null);assert.match(doc.querySelector('#compareStatus').textContent,/单股.*有效交易日/);

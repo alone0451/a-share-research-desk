@@ -14,7 +14,7 @@ function mount(symbol='sh600000'){
 (async()=>{
  mount();await tick();
  assert.equal(doc.querySelectorAll('.financialMetric').length,6);
- assert.equal(doc.querySelectorAll('.financialHelp').length,6);
+ assert.equal(doc.querySelectorAll('.financialMetric .financialHelp').length,6);
  assert.ok(!doc.querySelector('#financialBody').textContent.includes('怎么看 · 还需核实什么'));
  const help=doc.querySelector('.financialHelp');help.querySelector('summary').click();assert.ok(help.open);
  assert.equal(doc.querySelector('.financialSummary b').textContent,data.analysis.summary);
@@ -26,14 +26,18 @@ function mount(symbol='sh600000'){
  assert.ok(doc.querySelector('#financialHistoryContent').hidden);
  assert.ok(doc.querySelector('#financialBasis').closest('.compactHead'));
  assert.ok(!doc.querySelector('.financialCards').textContent.includes('暂无数据'));
- assert.ok(doc.querySelector('#financialBody').textContent.includes('不参与买卖信号'));
+ assert.ok(doc.querySelector('.basisHelp summary'));
+ assert.ok(!doc.querySelector('#financialBody').textContent.includes('不参与买卖信号'));
  const basis=doc.querySelector('#financialBasis');
  basis.value='quarters';basis.dispatchEvent(new w.Event('change'));
  assert.equal(doc.querySelector('#financialHistoryContent').hidden,false);
  assert.ok(doc.querySelector('#financialHistoryTable').textContent.includes('2026 Q3'));
  assert.ok(doc.querySelector('#financialBasisNote').textContent.includes('上方解读保持最新累计'));
+ doc.querySelector('.financialGroups button:nth-child(2)').click();
+ assert.equal(doc.querySelector('#financialHistoryTable').dataset.group,'1');
  basis.value='annual';basis.dispatchEvent(new w.Event('change'));
  assert.equal(doc.querySelectorAll('#financialHistoryTable tbody tr').length,3);
+ assert.equal(doc.querySelector('.financialGroups button:nth-child(2)').getAttribute('aria-pressed'),'true');
  doc.querySelector('#toggleFinancialHistory').click();
  assert.ok(doc.querySelector('#financialHistoryContent').hidden);
  reply={...data,stale:true,fetch_message:'测试：更新失败，沿用缓存'};

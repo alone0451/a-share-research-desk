@@ -67,8 +67,8 @@ dialog:has(#batchResult){width:min(1120px,95vw);max-width:95vw}
 .replayIssue summary{cursor:pointer;color:var(--green)}
 #batchResult .batchReason{text-align:left;white-space:normal;min-width:16em;overflow-wrap:anywhere}
 .batchReason summary{cursor:pointer;color:var(--green)}
-#stockPane.replayPane{scrollbar-width:none;scrollbar-gutter:auto}
-#stockPane.replayPane::-webkit-scrollbar:vertical{width:0}
+#stockPane,#comparison{scrollbar-width:none;scrollbar-gutter:auto}
+#stockPane::-webkit-scrollbar:vertical,#comparison::-webkit-scrollbar:vertical{width:0}
 #comparison [data-return]{font:inherit;color:inherit;padding:0}
 #comparison th{position:sticky;top:0;background:white}
 #comparison td,#comparison th{padding:6px;white-space:nowrap}
@@ -79,9 +79,28 @@ dialog:has(#batchResult){width:min(1120px,95vw);max-width:95vw}
 #comparison tr[data-report]:hover,#comparison tr.current{background:var(--soft)}
 #comparison tr.current{box-shadow:inset 3px 0 var(--green);font-weight:600}
 #comparison small:not(:empty){display:inline-block;margin-left:6px;color:var(--green);font-size:11px}
-#trialRule{flex:1;min-width:135px}
-#trialRule summary{cursor:pointer}
-
+#trial>.cardhead{margin:0 0 4px;gap:6px}
+#trial>.cardhead h2{font-size:17px}
+#trial #run{font-size:13px;padding:5px 10px}
+#trial #compareStatus:not(.replayIssue){margin:3px 0 6px;font-size:12px}
+.trialWarning{color:#8b561c}
+#trialActions{padding:8px 0 4px}
+.trialBar,#trialMeta{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#trialName{flex:1;min-width:6em;font-size:16px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.trialBar .mini{font-size:13px;padding:4px 8px}
+#bindTrial{width:6em;color:white;background:var(--green);border-color:var(--green)}
+#bindTrial:disabled{opacity:1;color:var(--green);background:var(--soft);border-color:var(--line)}
+#trialMeta{margin-top:4px;gap:2px 16px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+#trialMeta b:not(.up,.down){color:var(--ink)}
+.trialInfo h3{margin:16px 0 5px;font-size:15px}
+.trialInfo p,.feeDetails p{margin:6px 0;line-height:1.7}
+#output .technical:not(.large) .tools{margin:3px 0}
+#output .technical:not(.large) .legend{font-size:12px}
+#tradeLog>summary{color:var(--green);font-weight:550;cursor:pointer;padding:6px 0}
+#tradeLog .trade-inspector{margin:0}
+#tradeLog .foot{margin:6px 0}
+#trial #comparison :is(th,td){padding-block:4px}
+#comparison .text-action{padding-block:1px}
 .historyNote:not(:empty){display:block;color:var(--muted);margin:7px 0}
 #stockWindow,#indexWindow{width:auto;margin:8px 0 0}
 .financial{border-top:1px solid var(--line);padding-top:20px}
@@ -101,13 +120,38 @@ dialog:has(#batchResult){width:min(1120px,95vw);max-width:95vw}
 .financialSources a{color:var(--green)}
 .financialSources small{margin-top:5px}
 .financialHistory td,.financialHistory th{font-size:13px;padding:6px 8px}
-#financialHistoryTable{container-type:inline-size}
-@container (max-width:850px){
- #financialHistoryTable :is(th,td){padding:6px 4px}
- #financialHistoryTable th{white-space:normal;min-width:4em;text-wrap:balance}
-}
+.financialHistory .compactHead{position:relative;gap:6px}
+.financialHistory .basisHelp{position:static;margin-right:auto}
 @media(max-width:580px){.financialCards{grid-template-columns:1fr}}
 .financialMetricHead{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.financialHistory .basisHelp.below[open]>div{top:calc(100% + 5px);bottom:auto}
+.financialHistory .basisHelp[open]>div{left:0;right:auto;top:auto;bottom:calc(100% + 5px);width:min(390px,100%);font-size:13px;line-height:1.65}
+#financialBasisNote:empty{display:none}
+#financialHistoryTable{container-type:inline-size;margin-top:6px}
+#financialHistoryTable table{table-layout:fixed;white-space:normal}
+#financialHistoryTable :is(td,th){padding:6px 3px;overflow-wrap:anywhere;text-wrap:balance}
+#financialHistoryTable :is(td,th):first-child{text-align:left}
+.financialGroups{display:flex;flex-wrap:wrap;gap:4px;margin:4px 0}
+.financialGroups button{padding:3px 7px;font-size:12px}
+.financialGroups [aria-pressed=true]{color:var(--green);background:var(--soft);border-color:var(--green)}
+#financialHistoryTable[data-group="0"] [data-metric]:not([data-metric="0"]),
+#financialHistoryTable[data-group="1"] [data-metric]:not([data-metric="1"]),
+#financialHistoryTable[data-group="2"] [data-metric]:not([data-metric="2"]){display:none}
+@container (min-width:790px){
+ #financialHistoryTable:not(.extended) .financialGroups{display:none}
+ #financialHistoryTable:not(.extended) [data-metric]{display:table-cell!important}
+}
+@container (min-width:1180px){
+ #financialHistoryTable .financialGroups{display:none}
+ #financialHistoryTable [data-metric]{display:table-cell!important}
+}
+@container (max-width:500px){
+ #financialHistoryTable thead{display:none}
+ #financialHistoryTable tbody{display:block}
+ #financialHistoryTable tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-bottom:1px solid var(--line);padding:5px 0}
+ #financialHistoryTable td{text-align:left;border:none;padding:3px}
+ #financialHistoryTable td::before{display:block;content:attr(data-field);color:var(--muted);font-size:12px}
+}
 .financialHelp{position:relative;flex-shrink:0}
 .financialHelp>summary{display:flex;align-items:center;justify-content:center;list-style:none;width:20px;height:20px;border:1px solid #bdcbc2;border-radius:50%;font-size:12px;margin:0;cursor:pointer}
 .financialHelp>summary::-webkit-details-marker{display:none}
@@ -129,8 +173,6 @@ dialog:has(#batchResult){width:min(1120px,95vw);max-width:95vw}
 .financialMetric strong{font-size:18px;margin:3px 0}
 .financialMetric>p{margin-top:4px}
 .financialHistory{padding:10px 0;border-bottom:0}
-.financialMethod{font-size:12px;margin-top:8px}
-.financialMethod summary{cursor:pointer;color:var(--muted)}
 .technical .tools{gap:6px}
 .technical .tools>b{margin-right:auto}
 #stockWindow,#indexWindow{margin:0;padding:5px 8px;font-size:13px;max-width:132px}
@@ -171,14 +213,16 @@ dialog:has(#batchResult){width:min(1120px,95vw);max-width:95vw}
  .stockList>.listHeader,.stockList>.tools,.stockTabs{flex-shrink:0}
  .stockList .listbox{flex:1;min-height:0;overflow:auto;scrollbar-gutter:stable}
  .stocks-table thead{position:sticky;top:0;background:white;z-index:1}
- #stockPane{flex:1;min-height:0;overflow:auto;scrollbar-gutter:stable}
- body[data-view=stocks] .split.quoteLayout{height:auto}
- .quoteLayout .stockList{contain:size}
- .quoteLayout .detail{overflow:visible}
- .quoteLayout #stockPane.quotePane{flex:none;overflow:visible;scrollbar-gutter:auto}
+ #stockPane{flex:1;min-height:0;overflow:auto}
+ #trial,#dailyOutput,#output,#output .technical:not(.large){display:flex;flex-direction:column;min-height:0}
+ #trial{height:100%}
+ #dailyOutput,#output,#output .technical:not(.large){flex:1}
+ #trial>.cardhead,#trialActions,#compareStatus,#output .tools,#output .legend,#output .spanDates{flex:none}
+ #stockPane #comparison{max-height:238px;flex:none}
+ #output .tradeSlot{flex:0 0 35px;min-height:0}
+ #stockPane #output .technical:not(.large) canvas{flex:1 1 410px;min-height:305px;max-height:410px}
  #stockPane .technical:not(.large) canvas{height:410px}
  #stockPane .intraday canvas{height:340px}
- #stockPane #comparison{max-height:none}
  dialog{max-height:88dvh;overflow:auto}
 }
 @media(max-width:900px){
@@ -239,7 +283,7 @@ dialog:has(#waveForm){width:min(700px,94vw);max-height:90dvh;overflow:auto}
 .feeGrid label{display:grid;gap:6px;font-size:13px;color:var(--muted)}
 .feeGrid input{width:100%;min-width:0}
 .feeDetails{background:var(--soft);padding:8px 12px;border-radius:8px;font-size:13px;line-height:1.75;margin:8px 0}
-.feeDetails summary{cursor:pointer;color:var(--green)}
+.feeDetails b{color:var(--green)}
 
 .stocks-table .quotePending,#liveChange.quotePending{color:#858d98}
 .stats .value{font-size:clamp(18px,1.85vw,26px);overflow-wrap:anywhere}
@@ -433,3 +477,26 @@ dialog:has(#askform){width:min(580px,94vw);max-height:90dvh}
 .scanDetails{margin:6px 0;color:var(--muted);font-size:13px}
 .scanDetails>summary{cursor:pointer;color:var(--green);width:fit-content}
 #screenState .row{flex-wrap:wrap}
+
+#stockPane.quotePane{container-type:inline-size}
+#stockMetrics{grid-template-columns:repeat(4,minmax(0,1fr))}
+#stockMetrics.heldMetrics{grid-template-columns:1fr .85fr .9fr minmax(14em,1.7fr)}
+#stockMetrics>div{min-width:0;overflow-wrap:anywhere}
+#stockMetrics>div>span{font-variant-numeric:tabular-nums}
+@container (max-width:560px){
+ #stockMetrics,#stockMetrics.heldMetrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+
+.dailyPlan .planHeading{position:relative;display:flex;align-items:center;flex-wrap:wrap;gap:6px 9px}
+.planHeading h3{margin:0}
+.planHeading time{margin-left:auto;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.planHeading .watch{background:#fff3d8;color:#815609}
+.planHeading .keep{background:#dbecdf;color:#235e44}
+.planHeading .sell{background:#ffe7ce;color:#884609}
+.planHeading .buy{background:#fbe3df;color:#923930}
+.dailyPlan .planStrategy{margin-top:4px}
+.dailyPlan .actionReason{margin:5px 0 0}
+.dailyPlan .closingRule{position:static;margin:0}
+.dailyPlan .closingRule[open]>div{left:0;right:auto;bottom:calc(100% + 6px);width:min(410px,100%);max-height:min(340px,50vh);overflow:auto;overflow-wrap:anywhere;line-height:1.55}
+.dailyPlan .closingRule p{margin:6px 0 0}
+.dailyPlan .closingRule p:last-child{color:var(--muted);font-size:12px}

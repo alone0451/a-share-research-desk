@@ -15,24 +15,53 @@ function renderFinancial(data,body){
  body.innerHTML='<div class="financialSummary"><b>'+esc(analysis.summary||analysis.headline)+'</b><p>'+esc(analysis.outlook||'后续观察盈利变化，暂不足以判断股价方向。')+'</p></div>'+
   '<p class="financialMeta">'+esc(data.name)+' · '+esc(latest.label)+'（累计） · 公告 '+esc(latest.notice_date||'日期暂缺')+'</p>'+
   '<div class="financialCards">'+analysis.cards.map(c=>'<article class="financialMetric '+esc(c.tone)+'"><div class="financialMetricHead"><small>'+esc(c.title)+'</small><details class="financialHelp"><summary aria-label="'+esc(c.title)+'的指标说明">?</summary><div><p>'+esc(c.meaning)+'</p><p>'+esc(c.watch)+'</p></div></details></div><strong>'+esc(c.value)+'</strong><p>'+esc(c.detail)+'</p></article>').join('')+'</div>'+
-  '<section class="financialHistory"><div class="compactHead"><h4>历史对比</h4><div class="compactActions"><select id="financialBasis" aria-label="财报历史口径"><option value="cumulative">累计 · 8期</option><option value="quarters">单季度 · 8季</option><option value="annual">年报 · 3年</option></select><button class="mini" id="toggleFinancialHistory" aria-expanded="false" aria-controls="financialHistoryContent">展开</button></div></div><div id="financialHistoryContent" hidden><p id="financialBasisNote" class="foot"></p><div id="financialHistoryTable" class="scroll"></div><details class="financialMethod"><summary>口径说明</summary><p class="foot">'+esc(data.methodology)+'</p></details></div></section>'+
-  (data.warnings.length?'<div class="financialWarnings">'+data.warnings.map(t=>'<p>'+esc(t)+'</p>').join('')+'</div>':'')+
-  '<small class="financialMeta" title="获取于 '+esc(data.fetched_at.replace('T',' ').slice(0,19))+'">'+esc(data.scope)+'</small>';
+  '<section class="financialHistory"><div class="compactHead"><h4>历史对比</h4><details class="basisHelp financialHelp"><summary aria-label="财报口径说明">?</summary><div>'+esc(data.methodology)+'</div></details><div class="compactActions"><select id="financialBasis" aria-label="财报历史口径"><option value="cumulative">累计 · 8期</option><option value="quarters">单季度 · 8季</option><option value="annual">年报 · 3年</option></select><button class="mini" id="toggleFinancialHistory" aria-expanded="false" aria-controls="financialHistoryContent">展开</button></div></div><div id="financialHistoryContent" hidden><p id="financialBasisNote" class="foot"></p><div id="financialHistoryTable"></div></div></section>'+
+  (data.warnings.length?'<div class="financialWarnings">'+data.warnings.map(t=>'<p>'+esc(t)+'</p>').join('')+'</div>':'');
+ body.querySelector('.financialMeta').title='获取于 '+data.fetched_at.replace('T',' ').slice(0,19);
+ const help=body.querySelector('.basisHelp');
+ help.ontoggle=()=>{
+  if(!help.open)return;
+  const pane=body.closest('#stockPane'),top=pane?.getBoundingClientRect().top||0;
+  const space=help.closest('.compactHead').getBoundingClientRect().top-Math.max(0,top);
+  help.classList.toggle('below',space<help.querySelector('div').offsetHeight+6)
+ };
+ const view=financialViews.get(data.symbol),table=body.querySelector('#financialHistoryTable');
+ const groups=['营收与利润','扣非与现金流'];
+ if(data.kind==='general')groups.push('利润率与资产');
+ let group=groups.includes(view?.group)?view.group:groups[0];
  const basis=body.querySelector('#financialBasis');
  function history(){
   const rows=data[basis.value],quarter=basis.value==='quarters';
-  body.querySelector('#financialBasisNote').textContent=quarter?'收入、利润和现金流为单季度；资产负债项仍为该季末数。缺少上一累计期时不补零。上方解读保持最新累计口径。':'收入、利润和现金流为年初至报告期末累计；资产负债项为期末数。仅与去年同一报告期比较。';
+  body.querySelector('#financialBasisNote').textContent=quarter?'下表为单季度，上方解读保持最新累计口径。':'';
   const columns=[['报告期',r=>esc(r.label)],['公告日期',r=>esc(r.notice_date||'—')],['营业总收入',r=>financialAmount(r.revenue)],['收入同比',r=>financialRate(r.yoy.revenue)],['归母净利润',r=>financialAmount(r.profit)],['扣非归母净利润',r=>financialAmount(r.deducted_profit)],['扣非同比',r=>financialRate(r.yoy.deducted_profit)],['经营现金流',r=>financialAmount(r.cash_flow)]];
   if(data.kind==='general')columns.push(['毛利率',r=>financialRate(r.gross_margin)],['净利率',r=>financialRate(r.net_margin)],['应收账款',r=>financialAmount(r.receivables)],['存货',r=>financialAmount(r.inventory)]);
-  body.querySelector('#financialHistoryTable').innerHTML=rows.length?'<table><thead><tr>'+columns.map(([name])=>'<th>'+name+'</th>').join('')+'</tr></thead><tbody>'+[...rows].reverse().map(r=>'<tr>'+columns.map(([,value])=>'<td>'+value(r)+'</td>').join('')+'</tr>').join('')+'</tbody></table>':'<p class="foot">尚无可用的完整年报记录。</p>'
+  if(!rows.length){table.innerHTML='<p class="foot">尚无可用的完整年报记录。</p>';return}
+  const attr=i=>i<2?'':' data-metric="'+(i<5?0:i<8?1:2)+'"';
+  table.classList.toggle('extended',groups.length===3);
+  table.innerHTML='<div class="financialGroups" role="group" aria-label="对比指标">'+
+    groups.map(label=>'<button class="mini">'+label+'</button>').join('')+'</div>'+
+    '<table><thead><tr>'+columns.map(([name],i)=>'<th scope="col"'+attr(i)+'>'+name+'</th>').join('')+'</tr></thead><tbody>'+
+    [...rows].reverse().map(r=>'<tr>'+columns.map(([name,value],i)=>'<td data-field="'+name+'"'+attr(i)+'>'+value(r)+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
+  const buttons=table.querySelectorAll('button');
+  function choose(label){
+   group=label;table.dataset.group=groups.indexOf(label);
+   buttons.forEach(button=>button.setAttribute('aria-pressed',String(button.textContent===label)))
+  }
+  buttons.forEach(button=>button.onclick=()=>{choose(button.textContent);remember()});
+  choose(group)
  }
  const toggle=body.querySelector('#toggleFinancialHistory'),content=body.querySelector('#financialHistoryContent');
  function expand(open){content.hidden=!open;toggle.textContent=open?'收起':'展开';toggle.setAttribute('aria-expanded',String(open))}
- const view=financialViews.get(data.symbol);
- function remember(){financialViews.set(data.symbol,{basis:basis.value,open:!content.hidden})}
+ function remember(){financialViews.set(data.symbol,{basis:basis.value,group,open:!content.hidden})}
+ function reveal(){
+  const pane=body.closest('#stockPane');
+  if(!pane||content.hidden||pane.scrollHeight<=pane.clientHeight)return;
+  const top=content.parentElement.getBoundingClientRect().top-pane.getBoundingClientRect().top;
+  pane.scrollTop+=Math.max(0,Math.min(top,content.getBoundingClientRect().bottom-pane.getBoundingClientRect().bottom))
+ }
  if(view){basis.value=view.basis;expand(view.open)}
- toggle.onclick=()=>{expand(content.hidden);remember()};
- basis.onchange=()=>{history();expand(true);remember()};history()
+ toggle.onclick=()=>{expand(content.hidden);remember();reveal()};
+ basis.onchange=()=>{history();expand(true);remember();reveal()};history()
 }
 function attachFinancial(stock){
  const body=$('#financialBody'),status=$('#financialStatus'),button=$('#refreshFinancial');
