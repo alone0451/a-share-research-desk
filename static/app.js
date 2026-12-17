@@ -23,7 +23,7 @@ function quoteSession(){
 }
 function readKey(path,b){
  if(path==='quotes')return path+JSON.stringify([...b.symbols].sort());
- if(path==='compare')return path+JSON.stringify([b.symbol,b.days,b.screen,b.batchId,d.account.capital,d.account.rules,d.account.feeRates]);
+ if(path==='compare')return path+JSON.stringify([b.symbol,b.days,b.screen,b.batchId,b.scanId,b.latest,b.minDate,d.account.capital,d.account.rules,d.account.feeRates]);
  return path+JSON.stringify([b.symbol,b.days])
 }
 function viewRead(path,b,force=false){
@@ -79,14 +79,14 @@ function stat(k,v,sub){return '<div class="stat"><small>'+k+'</small><div class=
 const picked=new Set();
 let replayNeedsRefresh=false,replayBatchId=null,stockWindow=120, replayOpen=false,financialOpen=false;
 function showQuote(){financialOpen=false;replayOpen=false;reviewStock=null;result=null;stocks()}
-function openReplay(stock,rule,period,external=false,batchId=null){
+function openReplay(stock,rule,period,external=false,batchId=null,scanId=null){
   if(replayNeedsRefresh){
     for(const key of viewReads.keys())if(key.startsWith('compare'))viewReads.delete(key);
     replayNeedsRefresh=false
   }
   replayBatchId=batchId;
   financialOpen=false;
-  reviewStock=external?stock:null;
+  reviewStock=external?{...stock,scanId}:null;
   if(!external){selected=stock.symbol;if(!d.items.some(x=>x.symbol===selected))return}
   testStock=stock.symbol;testRule=rule||'';
   days=period;result=null;replayOpen=true;page='stocks';render();
@@ -317,7 +317,7 @@ const held=d.items.filter(x=>x.qty>0);
 let list=d.items.filter(x=>filter==='全部'||(filter==='持仓'?x.qty>0:x.qty===0)).sort(compareStocks);
 if(!list.some(x=>x.symbol===selected))selected=list[0]?.symbol||'';
 const x=list.find(r=>r.symbol===selected);
-$('#content').innerHTML='<div class="stats">'+stat('账户总资产','¥'+money(d.account.capital),'持仓 '+held.length+' 只')+stat('持仓市值','¥'+money(d.mv),'总仓位 '+(100*d.mv/d.account.capital).toFixed(2)+'%')+stat('估算可用现金','¥'+money(d.cash),'按持仓变动估算')+stat('持仓浮动盈亏','—','持仓收益率 —')+'</div><div class="split'+(x&&!reviewStock&&!replayOpen&&!financialOpen?' quoteLayout':'')+'"><section class="card stockList" aria-label="股票列表"><div class="listHeader"><div class="tabs">'+['全部','持仓','自选'].map(f=>'<button data-filter="'+f+'" class="'+(filter===f?'on':'')+'">'+f+'</button>').join('')+'</div><button class="mini" id="defaultSort">默认排序</button></div><div class="tools"><small id="chosen"></small><button class="text-action" id="unpick">取消选择</button><button class="mini" id="batchBtn">设置策略</button><button class="mini" id="batchReplay">批量回测</button></div>'+stockTable(list)+'</section><section class="card detail">'+((x||reviewStock)?'<div class="tabs stockTabs"><button id="quoteTab" class="'+(!replayOpen&&!financialOpen?'on':'')+'">'+(reviewStock?'返回选股':'个股行情')+'</button><button id="tryReplay" class="'+(replayOpen?'on':'')+'">策略回测</button>'+(!reviewStock?'<button id="financeTab" class="'+(financialOpen?'on':'')+'">财报解读</button>':'')+'</div><div id="stockPane" class="'+(replayOpen?'replayPane':financialOpen?'financePane':'quotePane')+'">'+(replayOpen?'<div id="trial"></div>':financialOpen?financialPanel(x.name):detail(x))+'</div>':'当前列表为空。')+'</section></div>';
+$('#content').innerHTML='<div class="stats">'+stat('账户总资产','¥'+money(d.account.capital),'持仓 '+held.length+' 只')+stat('持仓市值','¥'+money(d.mv),'总仓位 '+(100*d.mv/d.account.capital).toFixed(2)+'%')+stat('估算可用现金','¥'+money(d.cash),'按持仓变动估算')+stat('持仓浮动盈亏','—','持仓收益率 —')+'</div><div class="split'+(x&&!reviewStock&&!replayOpen&&!financialOpen?' quoteLayout':'')+'"><section class="card stockList" aria-label="股票列表"><div class="listHeader"><div class="tabs">'+['全部','持仓','自选'].map(f=>'<button data-filter="'+f+'" class="'+(filter===f?'on':'')+'">'+f+'</button>').join('')+'</div><button class="mini" id="defaultSort">默认排序</button></div><div class="tools"><small id="chosen"></small><button class="text-action" id="unpick">取消选择</button><button class="mini" id="batchBtn">设置策略</button><button class="mini" id="batchReplay">批量回测</button></div>'+stockTable(list)+'</section><section class="card detail">'+((x||reviewStock)?'<div class="tabs stockTabs"><button id="quoteTab" class="'+(!replayOpen&&!financialOpen?'on':'')+'">'+(reviewStock?'返回选股':'个股行情')+'</button><button id="tryReplay" class="'+(replayOpen?'on':'')+'">策略回测</button>'+(!reviewStock?'<button id="financeTab" class="'+(financialOpen?'on':'')+'">财报解读</button>':'')+'</div><div id="stockPane" '+(replayOpen?'tabindex="0" aria-label="策略回测" ':'')+'class="'+(replayOpen?'replayPane':financialOpen?'financePane':'quotePane')+'">'+(replayOpen?'<div id="trial"></div>':financialOpen?financialPanel(x.name):detail(x))+'</div>':'当前列表为空。')+'</section></div>';
 $('.stockList .listbox').scrollTop=oldScroll;
 bindStockOrder(list);
 document.querySelectorAll('[data-sort]').forEach(btn=>btn.onclick=()=>{const key=btn.dataset.sort;descending=orderBy===key?!descending:['price','pct'].includes(key);orderBy=key;stocks()});
@@ -553,7 +553,8 @@ function waveReport(box,r){
 }
 function trial(x){
  const host=$('#trial'),stock=reviewStock||x;
- host.innerHTML='<div class="cardhead"><h2>'+esc(stock.name)+' · 策略对比</h2>'+(lastBatch&&!reviewStock?'<button id="backBatch" class="mini">返回批量结果</button>':'')+'<div class="compactActions"><select id="range" aria-label="日线回测周期">'+periodOptions(days)+'</select><button id="run" class="primary">重新回测全部</button></div></div>'+
+ const releaseSnapshot=()=>{replayBatchId=null;if(reviewStock)reviewStock.scanId=null};
+ host.innerHTML='<div class="cardhead"><h2>'+esc(stock.name)+' · '+(reviewStock?.scanId?'选股回测':'策略对比')+'</h2>'+(lastBatch&&!reviewStock?'<button id="backBatch" class="mini">返回批量结果</button>':'')+'<div class="compactActions"><select id="range" aria-label="日线回测周期">'+periodOptions(days)+'</select><button id="run" class="primary">重新回测全部</button></div></div>'+
    '<div id="trialWave"></div><section id="minuteOutput" hidden><div class="row"><b id="minuteTitle"></b><button class="mini" id="backDaily">返回日线对比</button></div><div id="minuteBody" role="status"></div></section><div id="dailyOutput"><div id="compareStatus"  role="status"></div><div id="comparison" class="scroll"></div>'+
    '<div class="tools"><button id="bindTrial" hidden>应用到本股</button><details id="trialRule" hidden></details></div><div id="output"></div></div>';
  const waveBox=$('#trialWave'),panel=$('#minuteOutput'),body=$('#minuteBody'),daily=$('#dailyOutput');
@@ -623,7 +624,7 @@ function trial(x){
    if(shorter&&/上市|区间|预热|历史|日线不足/.test(reason)){
      const button=document.createElement('button');
      button.className='mini';button.textContent='改测'+periodName(shorter);
-     button.onclick=()=>{days=shorter;range.value=shorter;replayBatchId=null;calculate()};
+     button.onclick=()=>{days=shorter;range.value=shorter;releaseSnapshot();calculate()};
      status.append(button)
    }
  }
@@ -631,21 +632,35 @@ function trial(x){
    const {reports,bars}=data,available=reports.filter(r=>!r.reason);
    if(!available.length)return unavailable([...new Set(reports.map(r=>r.reason))].join('。')||'暂无可回测的日线策略');
    const period=bars[0].date+' 至 '+bars.at(-1).date+' · 有效交易日 '+bars.length+' 天';
-   const summary=(data.batchRules?'批量快照 · 严格对齐交易日 · ':'单股 · 有效交易日 · ')+period+' · 已计算 '+available.length+' / '+reports.length+' 个策略 · 耗时 '+elapsed+' 毫秒'+(data.calendar_warning?' · '+data.calendar_warning:'');
+   const summary=(data.recovered?'旧榜复核 · 原任务参数 · ':data.scanId?'选股快照 · 原任务参数 · ':data.batchRules?'批量快照 · 严格对齐交易日 · ':'单股 · 有效交易日 · ')+period+' · 已计算 '+available.length+' / '+reports.length+' 个策略 · 耗时 '+elapsed+' 毫秒'+(data.calendar_warning?' · '+data.calendar_warning:'');
    status.textContent=summary;
-   table.innerHTML='<table><thead><tr><th>策略</th><th>扣费后 ↓</th><th>扣费前</th><th>费用（元）</th><th>最大回撤</th><th>平仓胜率</th><th>成交笔数</th><th>平仓轮数</th></tr></thead><tbody>'+
+   table.innerHTML='<table><thead><tr><th>策略</th><th aria-sort="descending"><button class="text-action" data-return="total" title="'+returnTip+'">收益 ↓</button></th><th><button class="text-action" data-return="holdout" title="'+esc(holdoutTip(available[0]))+'">末段收益 ⓘ ↕</button></th><th>费用（元）</th><th>最大回撤</th><th>平仓胜率</th><th>成交笔数</th><th>平仓轮数</th></tr></thead><tbody>'+
      reports.map((r,i)=>{
        const label=esc(r.rule);
-       const badge='<small data-label="'+label+'">'+(data.batchRules?(data.boundRule===r.rule?'本次绑定':''):!reviewStock&&x.rule===r.rule?'已绑定':'')+'</small>';
+       const badge='<small data-label="'+label+'">'+(data.batchRules?(!data.scanId&&data.boundRule===r.rule?'本次绑定':''):!reviewStock&&x.rule===r.rule?'已绑定':'')+'</small>';
        if(r.reason)return '<tr><td>'+label+badge+'</td><td colspan="7">'+esc(r.reason)+'</td></tr>';
        return '<tr data-report="'+i+'"><td><button class="text-action">'+label+'</button>'+badge+'</td>'+
-         (!r.trades.length?'<td colspan="7">本区间无模拟成交</td>':'<td class="'+tint(r.total)+'">'+pct(r.total)+'</td><td>'+pct(r.gross)+'</td><td>'+(r.fees==null?'—':money(r.fees))+'</td><td>'+pct(-r.drawdown)+'</td><td>'+pct(r.win)+'</td><td>'+r.trades.length+'</td><td>'+r.count+'</td>')+'</tr>'
+         (!r.trades.length&&holdoutValue(r)==null?'<td colspan="7">本区间无模拟成交</td>':'<td class="'+tint(r.total)+'">'+(r.trades.length?pct(r.total):'无成交')+'</td><td>'+holdoutCell(r)+'</td><td>'+(r.fees==null?'—':money(r.fees))+'</td><td>'+pct(-r.drawdown)+'</td><td>'+pct(r.win)+'</td><td>'+r.trades.length+'</td><td>'+r.count+'</td>')+'</tr>'
      }).join('')+'</tbody></table>';
+   const body=table.querySelector('tbody'),allRows=[...body.rows],buttons=table.querySelectorAll('[data-return]');
+   let sortKey='total',descending=true;
+   for(const button of buttons)button.onclick=()=>{
+     const key=button.dataset.return;
+     descending=key!==sortKey||!descending;sortKey=key;
+     for(const b of buttons){
+       b.parentElement.setAttribute('aria-sort',b===button?(descending?'descending':'ascending'):'none');
+       b.textContent=b.textContent.slice(0,-1)+(b===button?(descending?'↓':'↑'):'↕')
+     }
+     const value=r=>r.reason?null:key==='holdout'?holdoutValue(r):r.trades.length?r.total:null;
+     const order=reports.map((r,i)=>({row:allRows[i],v:value(r)}));
+     order.sort((a,b)=>a.v==null||b.v==null?Number(a.v==null)-Number(b.v==null):(descending?-1:1)*(a.v-b.v));
+     body.append(...order.map(x=>x.row))
+   };
    const rows=table.querySelectorAll('[data-report]');
    function select(report){
      testRule=report.rule;selectedTradeDate='';resultKey=[testRule,testStock,periodName(days),report.begin+' 至 '+report.end].join('|');
      result={...report,bars,seed:data.indicatorSeed,ruleConfig:(data.batchRules||d.account.rules)[testRule],
-       batchId:data.batchRules?replayBatchId:null,symbol:testStock,period:days};
+       scanId:data.scanId,batchId:data.batchRules?replayBatchId:null,symbol:testStock,period:days};
      for(const row of rows){
        const active=reports[row.dataset.report]===report;
        row.classList.toggle('current',active);row.querySelector('button').setAttribute('aria-pressed',String(active))
@@ -666,21 +681,22 @@ function trial(x){
    run.disabled=range.disabled=true;result=null;
    out.replaceChildren();table.replaceChildren();bind.hidden=description.hidden=true;
    status.classList.remove('replayIssue');
-   run.textContent=replayBatchId?'按最新数据回测':'重新回测全部';
-   status.textContent=replayBatchId?'正在读取批量快照…':'正在回测 '+Object.keys(d.account.rules).length+' 个策略，首次加载长周期时会分段下载历史行情…';
+   host.querySelector('h2').textContent=stock.name+' · '+(reviewStock?.scanId?'选股回测':'策略对比');
+   run.textContent=replayBatchId||reviewStock?.scanId?'按最新数据回测':'重新回测全部';
+   status.textContent=reviewStock?.scanId?'正在读取选股快照…':replayBatchId?'正在读取批量快照…':'正在回测 '+Object.keys(d.account.rules).length+' 个策略，首次加载长周期时会分段下载历史行情…';
    try{
-     const entry=viewRead('compare',{symbol:testStock,days,screen:!!reviewStock,batchId:replayBatchId},force);
+     const entry=viewRead('compare',{symbol:testStock,days,screen:!!reviewStock,scanId:reviewStock?.scanId,latest:!!reviewStock&&!reviewStock.scanId,minDate:reviewStock?.end,batchId:replayBatchId},force);
      const data=entry.value||await entry.promise;
      if(host.isConnected)compare(data,entry.elapsed)
    }catch(e){if(host.isConnected)unavailable(e.message)}finally{run.disabled=range.disabled=false}
  }
- range.onchange=()=>{replayBatchId=null;days=periodValue(range.value);batchDays=days;localStorage.setItem('stockPeriod',days);calculate()};
- run.onclick=()=>{replayBatchId=null;calculate(true)};
+ range.onchange=()=>{releaseSnapshot();days=periodValue(range.value);batchDays=days;localStorage.setItem('stockPeriod',days);calculate()};
+ run.onclick=()=>{releaseSnapshot();calculate(true)};
  calculate()
 }
 let selectedTradeDate='';
 function output(){let o=$('#output');if(!result){o.innerHTML='<h2>回测结果</h2><p class="foot">运行后查看日 K、收益与模拟成交。</p>';return}let r=result;
-o.innerHTML='<div class="cardhead"><h2>'+esc(d.catalog[testStock]?.name||reviewStock?.name||testStock)+' · '+esc(testRule)+'</h2><small>'+r.begin+' — '+r.end+'</small></div>'+feeDetails(r)+chart('replayChart')+'<small id="barDates"></small><div class="trade-inspector" id="inspector"></div><p class="foot">完整平仓 '+r.count+' 轮 · 沪深300（首日开盘至末日收盘） '+pct(r.benchmark)+' · 末段 30% 独立回测 '+pct(r.holdout)+'（自 '+r.holdoutBegin+' 起，'+r.holdoutDays+' 日）</p><p class="foot">'+(r.count<30?'完整平仓少于30轮，胜率样本有限。':'')+'期末持仓 '+quantity(r.open_qty)+' 股已按收盘价计入净值。</p>';
+o.innerHTML='<div class="cardhead"><h2>'+esc(d.catalog[testStock]?.name||reviewStock?.name||testStock)+' · '+esc(testRule)+'</h2><small>'+r.begin+' — '+r.end+'</small></div>'+feeDetails(r)+chart('replayChart')+'<small id="barDates"></small><div class="trade-inspector" id="inspector"></div><p class="foot">完整平仓 '+r.count+' 轮 · 沪深300（首日开盘至末日收盘） '+pct(r.benchmark)+' · 末段收益 '+holdoutCell(r)+'（'+r.holdoutBegin+' 至 '+r.end+'，'+r.holdoutDays+' 个交易日）</p><p class="foot">'+(r.count<30?'完整平仓少于30轮，胜率样本有限。':'')+'期末持仓 '+quantity(r.open_qty)+' 股已按收盘价计入净值。</p>';
 function draw(){
   const bars=r.bars, first=bars[0].date, last=bars.at(-1).date, inspector=$('#inspector');
   $('#barDates').textContent='正式回测 '+bars.length+' 个交易日 · 另用区间前 '+r.warmup+' 日预热，预热期不计收益';
@@ -773,9 +789,9 @@ function showAssistant(cfg){
         if(wave){const {bars,curve,trades,...stats}=wave;payload.result={...stats,trades:trades.slice(-10)}}
         else if(result){
           payload.rule=result.rule;
-          if(result.batchId)Object.assign(payload,{batchId:result.batchId,symbol:result.symbol,days:result.period});
+          if(result.batchId||result.scanId)Object.assign(payload,{scanId:result.scanId,batchId:result.batchId,symbol:result.symbol,days:result.period});
           else payload.ruleConfig=result.ruleConfig;
-          payload.result={total:result.total,gross:result.gross,costs:result.costs,feeRates:result.feeRates,drawdown:result.drawdown,count:result.count,win:result.win,benchmark:result.benchmark,holdout:result.holdout,calendar_warning:result.calendar_warning,settings:resultKey};
+          payload.result={total:result.total,gross:result.gross,costs:result.costs,feeRates:result.feeRates,drawdown:result.drawdown,count:result.count,win:result.win,benchmark:result.benchmark,holdout:holdoutValue(result),holdoutTrades:result.holdoutTrades,holdoutBegin:result.holdoutBegin,holdoutDays:result.holdoutDays,calendar_warning:result.calendar_warning,settings:resultKey};
         }
       }else if(page==='stocks')payload.symbol=selected;
       const r=await api('ask',payload);
@@ -942,7 +958,7 @@ function reviewStrategyDraft(draft,source){
  $('#editDraft').onclick=()=>ruleForm(draft.rule,draft.name);
  $('#testDraft').onclick=async e=>{
   const button=e.currentTarget,host=$('#draftTestResult');button.disabled=true;host.textContent='正在回测…';
-  try{const r=await api('strategy/draft/test',{rule:draft.rule,symbol:$('#draftSymbol').value,days:$('#draftDays').value});host.textContent=r.begin+' 至 '+r.end+' · 扣费后收益 '+pct(r.total)+(r.fees==null?'':' · 扣费前 '+pct(r.gross)+' · 费用 ¥'+money(r.fees)+' · 滑点 ¥'+money(r.slippage))+' · 最大回撤 '+pct(-r.drawdown)+' · 已平仓 '+r.count+' 轮 · 后30%区间收益 '+pct(r.holdout)+' · 本股价格涨跌 '+pct(r.buy_hold)+'（首日开盘至末日收盘，未计费用）'+(r.calendar_warning?' · '+r.calendar_warning:'')+(r.short?' · 历史不足所选区间':'')}
+  try{const r=await api('strategy/draft/test',{rule:draft.rule,symbol:$('#draftSymbol').value,days:$('#draftDays').value});host.textContent=r.begin+' 至 '+r.end+' · 扣费后收益 '+pct(r.total)+(r.fees==null?'':' · 扣费前 '+pct(r.gross)+' · 费用 ¥'+money(r.fees)+' · 滑点 ¥'+money(r.slippage))+' · 最大回撤 '+pct(-r.drawdown)+' · 已平仓 '+r.count+' 轮 · 末段收益 '+holdoutText(r)+' · 本股价格涨跌 '+pct(r.buy_hold)+'（首日开盘至末日收盘，未计费用）'+(r.calendar_warning?' · '+r.calendar_warning:'')+(r.short?' · 历史不足所选区间':'')}
   catch(err){host.textContent=err.message}finally{button.disabled=false}
  };
 }

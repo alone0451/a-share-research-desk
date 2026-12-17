@@ -17,7 +17,7 @@ w.fetch=async(path,opts)=>{
  calls.push(path);let data={};
  if(path.startsWith('/api/screen/')){
    const action=path.split('/').pop();scanActions.push(action);
-   if(action==='start'){assert.equal(JSON.parse(opts.body).days,'10y');data={...scan,status:'扫描中',active:['测试股票']}}
+   if(action==='start'){assert.equal(JSON.parse(opts.body).days,'10y');assert.equal(JSON.parse(opts.body).minHoldout,-2.5);data={...scan,minHoldout:-2.5,status:'扫描中',active:['测试股票']}}
    if(action==='stop')data={...scan,status:'已停止',canResume:true,savedAt:'12-14 12:30'};
    if(action==='resume')data={...scan,status:'已完成',done:2,failed:1,canRetry:true,issues:[{name:'测试',symbol:'sh600000',reason:'请求超时',kind:'failed'}]};
    if(action==='retry')data={...scan,status:'已完成',done:2,valid:2,canRetry:false};
@@ -78,6 +78,9 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
      assert.match(find('#industries').textContent,/1.25%/);
      const before=calls.length;
      failMarket=true;await w.loadOverview();
+     const remaining=vm.runInContext('overviewNext-Date.now()',dom.getInternalVMContext());
+     assert.ok(remaining>13000&&remaining<=15000);
+     assert.deepEqual([true,true,true,true,false].map(w.overviewDelay),[30000,60000,180000,180000,180000]);
      const retry=find('#marketSummaryMeta button');
      assert.equal(retry.textContent,'重新获取');
      failMarket=false;retry.click();retry.click();await tick();
@@ -100,6 +103,10 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
    if(page==='screen'){
      dashboard.indices[0].date='2026-12-15';
      find('#batchDays').value='10y';
+     assert.equal(w.screenFilters().minHoldout,null);
+     find('#minHoldout').value='0';
+     assert.equal(w.screenFilters().minHoldout,0);
+     find('#minHoldout').value='-2.5';
      find('#startScreen').click();await tick();
      assert.match(find('#screenState').textContent,/测试股票/);
      assert.match(find('.scanCutoff').textContent,/扫描截至 2026-12-14.*历史结果.*2026-12-15/);
@@ -111,6 +118,28 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
      assert.equal(find('#retryScreen').hidden,false);
      find('#retryScreen').click();await tick();
      assert.equal(find('#retryScreen').hidden,true);
+     assert.equal(find('.scanDetails').open,false);
+     assert.ok(find('.scanDetails progress'));
+     assert.match(find('#screenState [role=status]').textContent,/有效 2.*失败 0/);
+     const sample={name:'样例',symbol:'sh600000',date:'2026-12-14',total:12,gross:13,fees:42,holdout:3,holdoutTrades:1,count:4,drawdown:6,win:50};
+     for(const market of [true,false]){
+       const node=w.ranking([sample],'test','10y',market,null,market?'frozen':null);
+       assert.equal(node.querySelector('[data-key=total]').textContent,'收益 ↓');
+       assert.match(node.querySelector('[data-key=total]').title,/已扣除交易税费.*滑点/);
+       assert.match(node.querySelector('thead').textContent,/收益.*末段收益.*费用/);
+       assert.doesNotMatch(node.querySelector('thead').textContent,/扣费前/);
+       assert.equal(node.querySelectorAll('th').length,node.querySelectorAll('td').length);
+       assert.equal(node.querySelector('.rankDate').textContent,'截至 '+sample.date);
+       assert.equal(node.querySelector('.signalCell small'),null);
+       const mixed=w.ranking([sample,{...sample,date:'2026-12-15'}],'test','10y',market);
+       mixed.querySelector('[data-key=total]').click();
+       assert.equal(mixed.querySelector('.rankDate'),null);
+       assert.equal(mixed.querySelectorAll('.signalCell small').length,2);
+       const dated=w.ranking([sample],'test','10y',market,null,null,sample.date);
+       assert.ok(!dated.textContent.includes(sample.date));
+     }
+     find('#screenMode').value='tails';find('#screenMode').onchange();
+     assert.match(find('#screenState').textContent,/旧任务未记录末段收益榜/);
      assert.deepEqual(scanActions,['status','start','stop','resume','retry']);
    }
    if(page==='settings'){assert.equal(find('[data-clear=history]').disabled,true);assert.ok(!find('#modelForm').elements.autoInsight);assert.ok(find('#forceStocks'));assert.ok(find('#checkStocks'));assert.equal(find('#modelForm').elements.holdingInsight.checked,false)}

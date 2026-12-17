@@ -1,3 +1,4 @@
+import json
 import threading
 import time
 from unittest.mock import patch
@@ -27,7 +28,70 @@ class ScreenResume(FixtureCase):
             time.sleep(.01)
         self.fail('扫描未按预期推进')
 
+    def test_rank_snapshots_survive_restart_and_parameter_changes(self):
+        self.params.update(days=240)
+        with patch.object(server,'market_history',return_value=self.rows):
+            self.call('start')
+            result=self.wait()
+        self.assertTrue(result['leaders'])
+        chosen=result['leaders'][0]
+        self.assertTrue(chosen['canReplay'])
+        self.assertNotIn('_bars',chosen)
+        args=dict(symbol=chosen['symbol'],days=240,scanId=result['scanId'],screen=True)
+        server.scan_state.clear()
+        server.restore_scan()
+        before=server.read('account.json')
+        server.store('account.json',dict(before,capital=5000,rules={},feeRates={'commission':1}))
+        with patch.object(server,'bars',side_effect=AssertionError),patch.object(server,'download_daily',side_effect=AssertionError):
+            frozen=server.dispatch('/api/compare',args)
+        self.assertEqual(frozen['batchCapital'],before['capital'])
+        self.assertEqual(frozen['batchRules'],{'均线趋势':before['rules']['均线趋势']})
+        report=frozen['reports'][0]
+        for key in ('total','begin','end','fees','drawdown','holdout','holdoutBegin','holdoutTrades','feeRates'):
+            self.assertEqual(chosen[key],report[key])
+        for change in [dict(scanId='replaced'),dict(days=60),dict(symbol='sh600099')]:
+            with self.assertRaises(ValueError):server.dispatch('/api/compare',dict(args,**change))
+
+    def test_conflicts_outside_window_preserve_cache_and_volume_evidence(self):
+        folder=server.DATA/'daily-cache'
+        folder.mkdir(exist_ok=True)
+        symbol='sh600000'
+        path=folder/(symbol+'.json')
+        rule=server.read('account.json')['rules']['均线趋势']
+        dates=[r['date'] for r in self.rows[-60:]]
+        def check(i,halted=False,traded=False):
+            old=self.rows[:-1]
+            old[i]=dict(old[i],volume=0)
+            missing=old[i]['date']
+            server.save(path,json.dumps(old))
+            previous=path.read_bytes()
+            fresh=[r for r in self.rows if r['date']!=missing]
+            with patch.object(server,'download_daily',return_value=(fresh,'')),patch.object(server.history_evidence,'halt_days',
+                    return_value=([missing] if halted else [],[])),patch.object(server.history_evidence,'verified_dates',
+                    return_value={missing} if traded else set()):
+                result=server.evaluate_scan_stock(symbol,'甲',dates,rule,100000,server.lookback(rule))
+                self.assertEqual(previous,path.read_bytes())
+                return result
+        self.assertEqual(check(5)[0],'valid')
+        self.assertIn('零成交量',check(-70)[1])
+        self.assertIn('停牌记录',check(-10,halted=True)[1])
+        self.assertEqual(check(-10,traded=True)[0],'failed')
+
+    def test_tail_ranking_and_filter(self):
+        for limit in (None,0,-1,2):
+            s=server.scan_state
+            s.update(_pending={str(i):1 for i in range(14)},_errors={},done=0,roundDone=0,
+                     minHoldout=limit,leaders=[],entries=[],tails=[])
+            for i in range(14):
+                server.record_scan(str(i),'甲','valid',dict(symbol=str(i),trades=1,count=1,newEntry=True,
+                    drawdown=1,total=14-i,holdout=i-2 if i else 0,holdoutTrades=int(i>0)))
+            self.assertEqual(s['tails'][0]['symbol'],'13')
+            self.assertEqual(len(s['tails']),10)
+            for key in ('leaders','entries'):
+                self.assertEqual(s[key][0]['symbol'],str(0 if limit is None else limit+2))
+
     def test_stop_restart_resume_then_retry_only_failed(self):
+        self.params['minHoldout']=0
         def fetch(symbol,end):
             if symbol!='sh600000':server.stop_scan.wait(3)
             return self.rows
@@ -40,6 +104,7 @@ class ScreenResume(FixtureCase):
             self.assertTrue(self.wait()['canResume'])
         server.scan_state.clear()
         server.restore_scan()
+        self.assertEqual(self.call()['minHoldout'],0)
         self.assertEqual(self.call()['savedDone'],1)
         self.params['days']='10y'
         def retry(symbol,end):

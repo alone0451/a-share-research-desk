@@ -9,6 +9,7 @@ import intraday
 import argparse
 import tempfile
 import zlib
+import base64
 import hashlib
 import csv
 import errno
@@ -778,6 +779,13 @@ def sina_adjusted(symbol,limit=640):
     return rows
 
 
+class DailyGap(ValueError):
+    def __init__(self,missing,rows):
+        super().__init__('日线缺少已存交易日 · '+missing[0]['date'])
+        self.missing=missing
+        self.rows=rows
+
+
 def check_daily(rows,previous=None):
     """Reject corrupt bars and truncated replacements before changing storage."""
     if len(rows)<30:raise ValueError('未取得完整日线')
@@ -798,8 +806,34 @@ def check_daily(rows,previous=None):
     if len(rows)<min(len(previous),640):
         raise ValueError(f'日线数量异常减少（{len(previous)} → {len(rows)}）')
     available={r['date'] for r in rows}
-    if any(r['date']>=rows[0]['date'] and r['date'] not in available for r in previous):
-        raise ValueError('日线缺少已存交易日')
+    missing=[r for r in previous if r['date']>=rows[0]['date'] and r['date'] not in available]
+    if missing:raise DailyGap(missing,rows)
+
+
+def resolve_scan_gaps(symbol,rows,calendar,warmup,missing):
+    # Never overwrite the protected cache or splice prices across adjustment bases.
+    before=[r for r in rows if r['date']<calendar[0]]
+    start=calendar[0] if not warmup else before[-warmup]['date'] if len(before)>=warmup else rows[0]['date']
+    affected={r['date']:r for r in missing if start<=r['date']<=calendar[-1]}
+    if not affected:return rows,None
+    days=sorted(affected)
+    clean=[r for r in rows if r['date'] not in affected]
+    halted,continuous=history_evidence.halt_days(DATA,symbol,days,clean,online)
+    closed=set(halted+continuous)
+    blocked=sorted(closed.intersection(calendar))
+    if blocked:return clean,('short','停牌记录覆盖 '+str(len(blocked))+' 日，首日 '+blocked[0])
+    pending=sorted(set(days)-closed)
+    if not pending:return clean,None
+    traded=history_evidence.verified_dates(DATA,symbol,pending,online)
+    if online and not symbol.startswith('bj'):
+        try:
+            for day,op,close,high,low,volume,*_ in sina_adjusted(symbol):
+                if day in pending and float(volume)>0:traded.add(day)
+        except industries.ERRORS:pass
+    positive=[day for day in pending if day in traded or affected[day]['volume']>0]
+    if positive:
+        return clean,('failed','数据源缺失 · 有成交记录但日线不一致，首日 '+positive[0])
+    return clean,('short','零成交量 · 缺口待核实，首日 '+pending[0]+'，未认定为停牌')
 
 
 def download_daily(symbol,limit=640):
@@ -1130,7 +1164,7 @@ def test_strategy_draft(b):
     idx,warning=replay_calendar(history[-count:],period,rule.get('marketDays',0),symbol)
     report=formal_replay(history,count,rule,account['capital'],200 if symbol.startswith('sh688') else 100,list(idx.values()),account.get('feeRates'))
     start=history[-count]['open'];end=history[-1]['close']
-    return {**{k:report[k] for k in ('total','gross','fees','slippage','drawdown','count','win','begin','end','days','holdout')},
+    return {**{k:report[k] for k in ('total','gross','fees','slippage','drawdown','count','win','begin','end','days','holdout','holdoutDays','holdoutBegin','holdoutTrades')},
             'buy_hold':round((end/start-1)*100,2),'calendar_warning':warning,'benchmark_note':'本股区间首日开盘至末日收盘价格涨跌，未计交易费用','short':short}
 
 
@@ -1300,18 +1334,19 @@ def analyze(b):
             '数据初始化':'可分别清空持仓、自选和绑定，或清理闲置行情、财报及全市场回测缓存。保留总资产、策略、模型配置和基准指数。',
             '提示':'无法查看用户配置或代替用户执行操作。不要索取密钥。'}
     elif page=='screen':
-        mode='entries' if b.get('mode')=='entries' else 'leaders'
-        title='最新收盘新增入场' if mode=='entries' else '历史收益'
-        fields=('rule','days','minCount','maxDD','excludeST')
+        titles={'entries':'最新收盘新增入场','tails':'末段收益','leaders':'历史收益'}
+        mode=b.get('mode') if b.get('mode') in titles else 'leaders'
+        title=titles[mode]
+        fields=('rule','days','minCount','maxDD','excludeST','minHoldout')
         filters={k:b.get('filters',{}).get(k) for k in fields}
         with scan_lock:
             snapshot=dict(scan_state)
             candidates=list(scan_state.get('_candidates',{}).values())[:10]
         params={k:snapshot.get(k) for k in fields} if snapshot else filters
-        context=dict(周期单位='y 为自然年，m 为自然月，数字为交易日',榜单=title,页面筛选=filters,策略规则=read('account.json')['rules'].get(params['rule']),
+        context=dict(周期单位='y 为自然年，m 为自然月，数字为交易日',榜单=title,页面筛选=filters,策略规则=snapshot.get('_rule') or read('account.json')['rules'].get(params['rule']),
                      扫描={k:snapshot[k] for k in (*fields,'status','begin','end','effectiveDays','valid','total','done','failed','short') if k in snapshot},
                      榜单数据=snapshot.get(mode,[])[:10],
-                     说明='收益、最大回撤和胜率单位为百分比。新增入场表示前一日未满足而本次收盘满足入场条件。未完成时仅有部分排名。页面筛选如有变化，以扫描参数为准。')
+                     说明='收益、最大回撤和胜率单位为百分比。末段收益为最后约30%交易日独立回测的净收益，holdoutTrades为0时表示无成交。新增入场表示前一日未满足而本次收盘满足入场条件。未完成时仅有部分排名。页面筛选如有变化，以扫描参数为准。')
         summary=f"{title} · {params['rule']} · {params['days']} · {snapshot.get('status','尚未扫描')}，当前榜单 {len(context['榜单数据'])} 只。"
         if snapshot.get('wave'):
             context=dict(策略规则=snapshot['_rule'],扫描=context['扫描'],候选样本=candidates,
@@ -1337,16 +1372,18 @@ def analyze(b):
         report=b.get('result')
         context={'rules':d['account']['rules'],'result':report}
         summary='回测以收盘数据判断目标仓位，次日开盘模拟调整。胜率只统计已经完全平仓的交易周期。'
-        if b.get('batchId'):
+        if b.get('batchId') or b.get('scanId'):
             symbol=stock_code(b['symbol'])
-            account,_,index,days=batch_replay_data(b['batchId'],symbol,period_value(b['days']))
+            source='选股' if b.get('scanId') else '批量回测'
+            lookup=scan_replay_data if b.get('scanId') else batch_replay_data
+            account,_,index,days=lookup(b.get('scanId') or b.get('batchId'),symbol,period_value(b['days']))
             selected=b.get('rule')
             if selected not in account['rules'] or not isinstance(report,dict):
-                raise ValueError('请选择批量快照中的有效策略后再提问')
-            context=dict(source='批量回测快照，按原任务规则和费率解读',symbol=symbol,
+                raise ValueError('请选择'+source+'快照中的有效策略后再提问')
+            context=dict(source=source+'快照，按原任务规则和费率解读',symbol=symbol,
                          begin=index[-days]['date'],end=index[-1]['date'],rules={selected:account['rules'][selected]},
                          result=dict(report,feeRates=account.get('feeRates') or engine.DEFAULT_FEES))
-            summary='当前解读基于批量回测快照。'+summary
+            summary='当前解读基于'+source+'快照。'+summary
         elif isinstance(report,dict) and report.get('step') in (1,5):
             context['rules']=d['account'].get('intraday',{})
             summary='分钟回测仅覆盖实际连续数据。按分钟线收盘确认突破、下一根开盘模拟买入，T+1 起检查退出。'
@@ -2016,7 +2053,7 @@ def formal_replay(history,days,rule,capital,lot,index=None,rates=None):
     report=replay(rows,rule,capital,lot,warmup=history[:-days],market=market,rates=rates)
     cut=days*7//10
     tail=replay(rows[cut:],rule,capital,lot,warmup=history[:cut-days],market=market,rates=rates)
-    report.update(holdout=tail['total'],holdoutDays=tail['days'],holdoutBegin=tail['begin'])
+    report.update(holdout=tail['total'],holdoutTrades=len(tail['trades']),holdoutDays=tail['days'],holdoutBegin=tail['begin'])
     return report
 
 
@@ -2041,7 +2078,8 @@ def scan_item(symbol, name, history, days, rule, capital,index=None,rates=None):
         return value['stage']=='entry' if 'stage' in value else value['fraction']>0
     return dict(item,newEntry=bool(previous and entering(sig) and not entering(previous)),signalLabel=label,total=full['total'],
                 gross=full['gross'],fees=full['fees'],slippage=full['slippage'],feeRates=full['feeRates'],drawdown=full['drawdown'],count=full['count'],
-                holdout=full['holdout'],warmup=full['warmup'],end=full['end'],win=full['win'],trades=len(full['trades']),
+                holdout=full['holdout'],holdoutDays=full['holdoutDays'],holdoutBegin=full['holdoutBegin'],
+                holdoutTrades=full['holdoutTrades'],warmup=full['warmup'],end=full['end'],win=full['win'],trades=len(full['trades']),
                 entry=sig['stage']=='entry' if 'stage' in sig else sig['fraction']>0)
 
 
@@ -2123,6 +2161,34 @@ def review_saved_failures(state):
         add_short_issue(state,dict(issue,kind='short',reason=reason))
 
 
+def recover_ranked_bars(state):
+    # Legacy checkpoints have no frozen prices. Only offer locally verified replays.
+    if state.get('wave') or state.get('scanId') or not state.get('_calendar') or not state.get('feeRates'):return
+    try:
+        calendar=state['_calendar']
+        days=len(calendar)
+        rule=state['_rule']
+        n=rule.get('marketDays',0)
+        index=[r for r in bars('sh000300') if r['date']<=calendar[-1]][-days-n:]
+        if len(index)!=days+n or calendar_gap(index[-days:],calendar):return
+        if n and engine.market_flags(index,n)!=state.get('_index'):return
+        ranked={x['symbol']:x for key in ('leaders','entries','tails') for x in state.get(key,[])}
+    except industries.ERRORS:return
+    payloads={}
+    for symbol,item in ranked.items():
+        try:
+            history=json.loads((DATA/'daily-cache'/(symbol+'.json')).read_bytes())
+            history=[r for r in history if r['date']<=calendar[-1]][-days-max(210,lookback(rule)):]
+            if calendar_gap(history[-days:],calendar) or any(r['volume']<=0 for r in history[-days-lookback(rule):]):continue
+            check_daily(history)
+            actual=scan_item(symbol,item['name'],history,days,rule,state['_capital'],index,state['feeRates'])
+            if all(actual[k]==item[k] for k in ('begin','end','total','fees','holdout','win','count','trades','drawdown','slippage')):
+                payloads[symbol]=pack_scan_bars(history)
+        except industries.ERRORS:continue
+    if payloads:
+        state.update(scanId=os.urandom(12).hex(),_replays=payloads,_benchmark=index,recovered=True)
+
+
 def restore_scan():
     path=DATA/'screen-progress.json'
     if not path.exists():return
@@ -2134,6 +2200,7 @@ def restore_scan():
         if saved['status']=='扫描中':
             saved.update(status='已中断',phase='服务重启，已恢复最近断点')
         review_saved_failures(saved)
+        recover_ranked_bars(saved)
         scan_state.clear()
         scan_state.update(saved)
     except (ValueError,OSError):
@@ -2144,8 +2211,9 @@ def scan_view():
     s=scan_state
     view={k:v for k,v in s.items() if not k.startswith('_')}
     mapped=industries.sector_map(DATA)
-    for key in ('leaders','entries'):
-        if key in view:view[key]=[dict(r,sector=mapped.get(r.get('symbol'))) for r in view[key]]
+    for key in ('leaders','entries','tails'):
+        if key in view:
+            view[key]=[dict(r,sector=mapped.get(r.get('symbol')),canReplay=r.get('symbol') in s.get('_replays',{})) for r in view[key]]
     if '_rule' not in s:return view
     busy=s['status']=='扫描中'
     view.update(canResume=not busy and s['status']!='已完成',
@@ -2176,6 +2244,11 @@ def evaluate_scan_stock(symbol,name,calendar,rule,capital,warmup):
         try:
             if rule.get('kind')==intraday.DEFAULT['kind'] and 'ST' in name.upper():return 'valid',None
             try:history=market_history(symbol,calendar[-1])
+            except DailyGap as conflict:
+                if rule.get('kind')==intraday.DEFAULT['kind']:raise
+                history=[r for r in conflict.rows if r['date']<=calendar[-1]]
+                history,issue=resolve_scan_gaps(symbol,history,calendar,warmup,conflict.missing)
+                if issue:return issue
             except (ValueError,OSError):
                 if rule.get('kind')!=intraday.DEFAULT['kind']:
                     reason=confirmed_scan_limit(symbol,calendar,warmup,[],online)
@@ -2197,13 +2270,19 @@ def evaluate_scan_stock(symbol,name,calendar,rule,capital,warmup):
                     if blockers:return 'short',reason
                 raise
             if stop_scan.is_set():return None
+            zero=[r for r in history[-days-warmup:] if r.get('volume')==0]
+            if zero:
+                history,issue=resolve_scan_gaps(symbol,history,calendar,warmup,zero)
+                if issue:return issue
             if len(history)<days+warmup or calendar_gap(history[-days:],calendar):
                 blockers=set()
                 gap=gap_reason(symbol,history,calendar,warmup,probe=False,blockers=blockers)
                 if not blockers and '数据源缺失' in gap:return 'failed',gap
                 return 'short',gap or '预热不足'
             item=scan_item(symbol,name,history,days,rule,capital,scan_state.get('_index'),scan_state.get('feeRates'))
-            return ('short',item['reason']) if 'reason' in item else ('valid',item)
+            if 'reason' in item:return 'short',item['reason']
+            if scan_state.get('scanId'):item['_bars']=history[-days-max(210,warmup):]
+            return 'valid',item
         except OSError as exc:
             if not attempt and not stop_scan.wait(.5):
                 with scan_lock:scan_state['autoRetries']=scan_state.get('autoRetries',0)+1
@@ -2231,11 +2310,41 @@ def record_scan(symbol,name,kind,value):
             s['_candidates'][symbol]=value
             s['matched']=len(s['_candidates'])
         return
+    history=value.pop('_bars',None)
     if (s.get('excludeST') and 'ST' in name.upper() or value['count']<s.get('minCount',0)
             or value['drawdown']>s.get('maxDD',100)):return
-    for group,include in [('entries',value.get('newEntry')),('leaders',value['trades'])]:
+    traded=bool(value.get('holdoutTrades')) and value.get('holdout') is not None
+    if s.get('minHoldout') is not None and (not traded or value['holdout']<s['minHoldout']):return
+    # Older checkpoints only retained two rankings. A partial third one would be misleading.
+    for group,include in [('entries',value.get('newEntry')),('leaders',value['trades']),('tails',traded and 'tails' in s)]:
         if include:
-            s[group]=sorted(s[group]+[value],key=lambda x:(-x['total'],x['drawdown'],x.get('symbol','')))[:10]
+            metric='holdout' if group=='tails' else 'total'
+            s[group]=sorted(s[group]+[value],key=lambda x:(-x[metric],x['drawdown'],x.get('symbol','')))[:10]
+
+    if history:
+        ranked={r['symbol'] for key in ('leaders','entries','tails') for r in s.get(key,[])}
+        if symbol in ranked:
+            snapshots=s.setdefault('_replays',{})
+            snapshots[symbol]=pack_scan_bars(history)
+            for dropped in snapshots.keys()-ranked:del snapshots[dropped]
+
+
+def pack_scan_bars(rows):
+    data=json.dumps(rows,separators=(',',':')).encode()
+    return base64.b64encode(zlib.compress(data,1)).decode('ascii')
+
+
+def scan_replay_data(scan_id,symbol,period):
+    with scan_lock:
+        state=scan_state
+        if not scan_id or scan_id!=state.get('scanId') or period!=state.get('days'):
+            raise ValueError('选股任务已变化，请返回选股榜重新打开')
+        payload=state.get('_replays',{}).get(symbol)
+        if not payload:raise ValueError('该股票已不在快照中，请返回选股榜或按最新数据回测')
+        account=dict(recovered=state.get('recovered',False),capital=state['_capital'],rules={state['rule']:state['_rule']},feeRates=state['feeRates'])
+        index=state['_benchmark']
+        days=state['effectiveDays']
+    return account,json.loads(zlib.decompress(base64.b64decode(payload))),index,days
 
 
 def market_worker(rule,capital,days):
@@ -2269,6 +2378,7 @@ def market_worker(rule,capital,days):
                 elif rule.get('marketDays'):
                     if len(index)<count+rule['marketDays']:raise ValueError('沪深300均线预热不足，请缩短区间')
                     s['_index']=engine.market_flags(index[-count-rule['marketDays']:],rule['marketDays'])
+                if s.get('scanId'):s['_benchmark']=index[-count-rule.get('marketDays',0):]
                 s.update(_pending=dict(universe),_calendar=calendar,_errors={},_short=[],
                          end=calendar[-1],begin=calendar[0],warmup=0 if s.get('wave') else lookback(rule),effectiveDays=count)
                 save_scan()
@@ -2312,10 +2422,13 @@ def market_scan(path,b):
                 wave=account.get('intraday',{}).get(b['rule'])
                 rule=wave or account['rules'][b['rule']]
                 new=dict(rule=b['rule'],days=wave['indexDays'] if wave else period_value(b['days']),done=0,total=0,valid=0,failed=0,
-                         short=0,leaders=[],entries=[],minCount=number(b.get('minCount',0),0,3000,True),
+                         short=0,leaders=[],entries=[],tails=[],
+                         minHoldout=None if b.get('minHoldout') in (None,'') else number(b['minHoldout'],-100,math.inf),
+                         minCount=number(b.get('minCount',0),0,3000,True),
                          maxDD=number(b.get('maxDD',100),0,100),excludeST=bool(b.get('excludeST')),
                          _rule=rule,_capital=account['capital'],feeRates=account.get('feeRates',engine.DEFAULT_FEES),_errors={},_short=[])
                 if wave:new.update(wave=True,_candidates={},matched=0)
+                else:new.update(scanId=os.urandom(12).hex(),_replays={})
                 s.clear()
                 s.update(new)
             elif action=='retry':
@@ -2662,21 +2775,27 @@ def dispatch_request(path, b):
         s=stock_code(b['symbol'])
         period=period_value(b['days'])
         job_id=b.get('batchId') if path=='/api/compare' else None
-        if job_id:
+        scan_id=b.get('scanId') if path=='/api/compare' else None
+        if scan_id:
+            a,history,index,days=scan_replay_data(scan_id,s,period)
+        elif job_id:
             a,history,index,days=batch_replay_data(job_id,s,period)
         else:
             with lock:
                 a=read('account.json');cat=read('catalog.json')
                 cached=DATA/'daily-cache'/(s+'.json')
                 use_scan=b.get('screen') and cached.exists()
-                if s not in cat and not use_scan:ensure_symbol(s,cat)
-            rows=json.loads(cached.read_bytes()) if use_scan else bars(s)
+                if s not in cat and not use_scan and not (b.get('screen') and b.get('latest')):ensure_symbol(s,cat)
+            if b.get('screen') and b.get('latest'):
+                rows=download_daily(s)[0]
+                if rows[-1]['date']<str(b.get('minDate','')):raise ValueError('最新行情早于选股截止日，请稍后重试')
+            else:rows=json.loads(cached.read_bytes()) if use_scan else bars(s)
         rules=a['rules'] if path=='/api/compare' else {b['rule']:a['rules'][b['rule']]}
         if not rules:raise ValueError('暂无可回测的日线策略')
         needs=list(map(lookback,rules.values()))
         notes=[]
         short=False
-        if not job_id:
+        if not (job_id or scan_id):
             history,days,short=period_history(s,rows,period,max(needs),partial=True,notes=notes)
         if short or len(history)<days+min(needs):
             first,end=history[0]['date'],history[-1]['date']
@@ -2696,7 +2815,7 @@ def dispatch_request(path, b):
                 reason+=f'最早可用日线为 {first}。'
             raise ValueError(reason+('\n'+'。'.join(dict.fromkeys(notes))+'。' if notes else ''))
         rows=history[-days:]
-        if job_id:
+        if job_id or scan_id:
             idx,warning={r['date']:r for r in index},''
         else:
             idx,warning=replay_calendar(rows,period,max(r.get('marketDays',0) for r in rules.values()),s)
@@ -2718,7 +2837,8 @@ def dispatch_request(path, b):
                     reports.append(dict(rule=name,reason=str(exc)))
             reports.sort(key=lambda r:(not r.get('trades'),-r.get('total',-math.inf),r.get('drawdown',0)))
             result=dict(bars=rows,calendar_warning=warning,reports=reports,indicatorSeed=history[:-days][-210:])
-            if job_id:result.update(batchRules=rules,batchCapital=a['capital'],boundRule=a['stocks'][s]['rule'])
+            if scan_id:result.update(scanId=scan_id,recovered=a['recovered'],batchRules=rules,batchCapital=a['capital'],boundRule=next(iter(rules)))
+            elif job_id:result.update(batchRules=rules,batchCapital=a['capital'],boundRule=a['stocks'][s]['rule'])
     else:
         with lock:result=update(path,b)
     return result

@@ -44,6 +44,7 @@ class WarmupTests(FixtureCase):
             self.assertEqual(report['holdoutBegin'],self.history[-18]['date'])
             tail=engine.replay(self.history[-18:],rule,self.account['capital'],warmup=self.history[:-18])
             self.assertEqual(report['holdout'],tail['total'])
+            self.assertEqual(report['holdoutTrades'],len(tail['trades']))
             self.assertTrue(all(report['begin']<=t['date']<=report['end'] for t in report['trades']))
 
     def test_batch_rejects_date_gaps(self):
