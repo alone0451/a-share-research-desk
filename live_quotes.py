@@ -8,6 +8,17 @@ from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
 
+def quote_details(fields):
+    # Tencent snapshot: amount in ten thousand yuan, rates in percentage points.
+    result={}
+    for key,i in (('turnover',38),('ratio',49),('amount',37),('amplitude',43)):
+        try:
+            v=value(fields[i])
+            if v>=0:result[key]=v
+        except (IndexError,ValueError,TypeError):pass
+    return result
+
+
 def download_quotes(symbols,now=None):
     now=now or datetime.now(ZoneInfo('Asia/Shanghai'))
     result=[]
@@ -27,7 +38,7 @@ def download_quotes(symbols,now=None):
                 at=datetime.strptime(fields[30],'%Y%m%d%H%M%S').replace(tzinfo=ZoneInfo('Asia/Shanghai'))
                 if min(price,previous)<=0 or (at-now).total_seconds()>60:
                     continue
-                tick=dict(symbol=symbol,price=price,previous=previous,pct=round((price/previous-1)*100,2),at=at.isoformat())
+                tick=dict(symbol=symbol,details=quote_details(fields),price=price,previous=previous,pct=round((price/previous-1)*100,2),at=at.isoformat())
                 result.append(tick)
                 # A valid price can arrive before a usable daily bar.
                 opening,high,low,volume=map(value,(fields[5],fields[33],fields[34],fields[6]))
@@ -156,7 +167,7 @@ def download_live(symbol,query,now=None):
             minute_message='分时与报价日期不一致或数据异常，暂不显示分时。'
     if not points and not minute_message:
         minute_message='分时暂不可用，日K与报价仍可查看。'
-    return dict(symbol=symbol,name=q[1],at=at.isoformat(),date=date,price=price,previous=previous,
+    return dict(symbol=symbol,details=quote_details(q),name=q[1],at=at.isoformat(),date=date,price=price,previous=previous,
                 pct=round((price/previous-1)*100,2),history=rows,points=points,
                 session=state,stale=stale,confirmed=confirmed,is_today=date==today,
                 minute_message=minute_message,source='腾讯公开行情',

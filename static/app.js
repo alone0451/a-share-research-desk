@@ -382,27 +382,20 @@ function stockMetrics(stock){
    fields.map(([id,label])=>'<div><small>'+label+'</small><span id="'+id+'">—</span></div>').join('')+'</div>'
 }
 function detail(x){
- const action=latestActions.get(x.symbol),plan=action&&!action.paused?action:null;
+ const action=latestActions.get(x.symbol);
  const message=quoteMessages.get(x.symbol);
  const previous=message&&message.at===action?.at?message:null;
  const quote=displayQuote(x),waiting=pendingPrices.has(x.symbol);
-return '<div class="row"><div><small title="'+esc(x.parentSector&&x.parentSector!==x.sector?'原行业 · '+x.parentSector:'')+'">'+x.symbol.toUpperCase()+'　/　'+esc(x.sector)+'</small><h2>'+esc(x.name)+'</h2></div><button class="mini" id="edit">持仓与策略设置</button></div><div class="inline"><span class="price" id="livePrice">'+(waiting?'—':quote.price.toFixed(2))+'</span><b id="liveChange" class="'+(waiting?'quotePending':tint(quote.pct))+'">'+(waiting?'—':pct(quote.pct))+'</b></div><small id="liveStatus">'+esc(previous?.status||'正在同步行情…')+'</small><div class="quoteSwitch compactActions"><span id="quoteAction" class="tag" data-symbol="'+esc(x.symbol)+'"></span><button class="mini" id="showDaily" title="仅显示最新动作，历史模拟成交见策略回测" aria-pressed="true">动态日K</button><button class="mini" id="showIntraday" aria-pressed="false">分时</button><button class="mini" id="refreshLive" hidden>重试</button></div>'+chart('stockChart','<select id="stockWindow" aria-label="日 K 区间">'+periodOptions(stockWindow,true)+'</select>')+'<div id="intradayPanel" class="intraday" hidden><div id="intradayLegend" class="legend">正在读取分时…</div><canvas id="intradayCanvas" aria-label="当日分时价格与成交量"></canvas></div><small id="liveSignal" class="liveSignal">'+esc(previous?.signal)+'</small>'+closingPlan(x,plan)+stockMetrics(x)}
+return '<div class="quoteHeader"><div class="row"><div><small title="'+esc(x.parentSector&&x.parentSector!==x.sector?'原行业 · '+x.parentSector:'')+'">'+x.symbol.toUpperCase()+'　/　'+esc(x.sector)+'</small><h2>'+esc(x.name)+'</h2></div><button class="mini" id="edit">持仓与策略设置</button></div><div class="inline"><span class="price" id="livePrice">'+(waiting?'—':quote.price.toFixed(2))+'</span><b id="liveChange" class="'+(waiting?'quotePending':tint(quote.pct))+'">'+(waiting?'—':pct(quote.pct))+'</b></div><small id="liveStatus">'+esc(previous?.status||'正在同步行情…')+'</small><div class="quoteSwitch compactActions"><button class="mini" id="showDaily" title="仅显示最新动作，历史模拟成交见策略回测" aria-pressed="true">动态日K</button><button class="mini" id="showIntraday" aria-pressed="false">分时</button><button class="mini" id="refreshLive" hidden>重试</button></div></div>'+'<div id="quoteFacts" class="quoteFacts"><span title="成交股数占流通股本的比例">换手率 <b>—</b></span><span title="日内平均每分钟成交量与前5日平均每分钟成交量之比">量比 <b>—</b></span><span>成交额 <b>—</b></span><span title="今日最高价与最低价之差占昨收的比例">振幅 <b>—</b></span></div>'+stockMetrics(x)+closingPlan(x,action)+chart('stockChart','<select id="stockWindow" aria-label="日 K 区间">'+periodOptions(stockWindow,true)+'</select>')+'<div id="intradayPanel" class="intraday" hidden><div id="intradayLegend" class="legend">正在读取分时…</div><canvas id="intradayCanvas" aria-label="当日分时价格与成交量"></canvas></div><small id="liveSignal" class="liveSignal">'+esc(previous?.signal)+'</small>'}
 function actionReason(sig,n,qty){
  if(!sig||n==null)return '';
  if(sig.blocked)return sig.reason+'。';
- if(sig.stage==='hold')return '未触发入场、减仓或清仓条件，'+(qty?'维持现有持仓。':'继续空仓观察。');
+ if(sig.stage==='hold')return qty?'未触发调仓条件，维持现有持仓。':'未触发入场条件，继续观察。';
  if(!sig.reason)return '';
- let effect;
- if(sig.stage==='reduce'){
-  effect=n<0?'触发减仓规则，按仓位上限调整':qty?'当前仓位未超过上限，无需减仓':'减仓规则只限制持仓，不开新仓'
- }else if(sig.fraction===0){
-  effect=qty?'触发清仓条件':'已空仓，继续观察'
- }else if(!n){
-  effect='按目标仓位、可用资金和交易单位计算，无需调整股数'
- }else{
-  effect=sig.stage==='entry'?'触发入场条件，按目标仓位调整':'按均线策略调整至目标仓位'
- }
- return sig.reason+'，'+effect+'。'
+ if(n)return sig.reason+'。';
+ if(sig.stage==='reduce')return sig.reason+(qty?'，未超过上限，无需减仓。':'，仅限制仓位，不开新仓。');
+ if(sig.fraction===0&&!qty)return sig.reason+'，已空仓。';
+ return sig.reason+'，无需调整股数。';
 }
 function planHelp(x,rule,stamp){
  if(!rule)return '';
@@ -420,7 +413,7 @@ function closingPlan(x,liveAction=null){
  const temporary=!!liveAction?.temporary;
  if(liveAction)x={...x,...liveAction,sig:liveAction.sig??null,n:liveAction.n??null};
  const rule=d.account.rules[x.rule],sig=x.sig,n=x.n;
- const time=x.at?.slice(11,19)||'',date=x.date||x.at?.slice(0,10)||'';
+ const time=x.at?.slice(11,19)||'',date=x.at?.slice(0,10)||x.date||'';
  const stamp=[date,time,temporary?'盘中行情':'收盘行情'].filter(Boolean).join(' ');
  const tone=x.action==='观察'?'watch':x.action==='持有'?'keep':n<0?'sell':n>0?'buy':'';
  let reason=actionReason(sig,n,x.qty);
@@ -428,15 +421,17 @@ function closingPlan(x,liveAction=null){
   if(!rule)reason=x.bindingPaused?'原策略已暂停，可在持仓设置或左侧批量绑定日线策略。':'绑定策略后，按实际持仓计算收盘动作。';
   else reason=sig?.reason||'历史数据不足，暂不计算调整数量。'
  }
+ if(x.paused)reason=x.reason||'行情未更新，暂不提供调仓建议。';
  const target=sig?.fraction==null?'维持当前':money(sig.fraction*100)+'%';
  const change=Number.isFinite(n)&&n!==0?
-  '<div class="kv"><div><small>'+(sig?.stage==='reduce'?'仓位上限':'目标仓位')+'</small>'+target+'</div>'+
-  '<div><small>计划变动</small>'+(n>0?'+':'')+quantity(n)+' 股</div>'+
-  '<div><small>调整后持仓</small>'+quantity(x.qty+n)+' 股</div></div>':'';
+  '<div class="planChange"><span><small>'+(sig?.stage==='reduce'?'仓位上限':'目标仓位')+'</small> <b>'+target+'</b></span>'+
+  '<span><small>调整后</small> <b>'+quantity(x.qty+n)+' 股</b></span></div>':'';
+ const label=esc(x.action)+(change?' '+quantity(Math.abs(n))+' 股':'');
  return '<section class="plan dailyPlan" id="closingPlan"><div class="planHeading">'+
-  '<h3>'+(temporary?'盘中预估':'收盘动作')+'</h3><span class="tag '+tone+'">'+esc(x.action)+'</span>'+
+  '<h3>'+(x.paused?'行情提示':temporary?'盘中预估':'收盘动作')+'</h3>'+
+  '<span id="quoteAction" class="tag '+tone+(temporary?' temporary':'')+'" title="'+esc(x.paused?reason:'')+'">'+label+'</span>'+
+  change+(rule?'<small class="planStrategy" title="'+esc(x.rule)+'">'+esc(x.rule)+'</small>':'')+
   planHelp(x,rule,stamp)+'<time title="'+esc(stamp)+'">'+esc(temporary&&time?time:date)+'</time></div>'+
-  (rule?'<small class="planStrategy">'+esc(x.rule)+'</small>':'')+change+
   (reason?'<p class="actionReason">'+esc(reason)+'</p>':'')+'</section>'
 }
 function applyClosingAction(stock,closing,rows){
@@ -477,6 +472,13 @@ async function commit(path,b){try{await api(path,b);$('#modal').close();if(path=
 const stages={entry:'入场 / 恢复目标仓位',reduce:'减仓',exit:'清仓'};
 const metrics={rising:'均线高于前一日',reclaim:'收盘重新站上均线',above:'收盘高于均线',below:'收盘低于均线',breakout:'收盘突破此前最高收盘',volume:'成交量达到此前均量倍数',drawdown:'距窗口最高收盘回撤达到',atr_drawdown:'回撤达到ATR倍数'};
 function conditionText(c){
+  if(c.conditions)return '（'+c.conditions.map(conditionText).join(c.mode==='all'?' 且 ':' 或 ')+'）';
+  if(+c.within>1)return '近'+c.within+'日内曾'+conditionText({...c,within:1});
+  if(!metrics[c.metric]){
+    const fields=['days','slow','signal','width'].filter(k=>k in c).map(k=>c[k]).join(', ');
+    const unit=c.metric==='quiet'?'倍':/^(gain|loss|bias_gt|bias_lt|box|boll_narrow)$/.test(c.metric)?'%':'';
+    return esc(d.metricSchema?.[c.metric]?.title||c.metric)+'（'+esc(fields)+'）'+(c.value!=null?' '+esc(c.value)+unit:'')
+  }
   const n=c.days+'日';
   if(c.metric==='atr_drawdown')return '距'+n+'最高收盘回撤 ≥ '+c.value+' × ATR（'+n+'简单平均真实波幅）';
   if(c.metric==='volume')return '成交量 ≥ 此前'+n+'均量 × '+c.value;
@@ -490,9 +492,11 @@ function describeRule(r){
 function ruleDetails(r){
   if(r.kind==='range_breakout')return waveDescription(r);
   if(r.kind!=='combo')return r.fast+' / '+r.slow+' 日均线 · 目标仓位 '+r.weight+'% · 窗口高点回撤 '+r.stop+'% 退出';
-  return Object.entries(stages).map(([k,title])=>title+'：'+r[k].conditions.map(conditionText).join(r[k].mode==='all'?' 且 ':' 或 ')+' → '+({entry:r.weight+'%',reduce:'最高 '+r.reduced+'%',exit:'0%'}[k])).join('<br>');
+  return Object.entries(stages).map(([k,title])=>!r[k].conditions.length?title+'：未设置':title+'：'+r[k].conditions.map(conditionText).join(r[k].mode==='all'?' 且 ':' 或 ')+' → '+({entry:r.weight+'%',reduce:'最高 '+r.reduced+'%',exit:'0%'}[k])).join('<br>');
 }
 const dailyOptions={
+ minHoldDays:['最短持仓（交易日）',1,500,'最短持仓',' 日'],
+ trailStartPct:['移动止盈启动盈利（%）',.01,10000,'移动止盈启动','%'],
  maxHoldDays:['最长持仓（交易日）',1,500,'最长持仓',' 日'],
  cooldownDays:['清仓冷却（交易日）',1,500,'清仓后暂停买入',' 日'],
  stopLossPct:['固定止损（%）',0.01,100,'相对成本止损','%'],
@@ -500,13 +504,13 @@ const dailyOptions={
  trailPct:['盈利后回撤（%）',0.01,100,'盈利后从最高收盘回撤','%'],
  marketDays:['沪深300均线（交易日）',2,200,'买入或加仓要求沪深300高于',' 日均线']
 };
-function needsBuyDate(r){return r?.maxHoldDays||r?.trailPct}
+function needsBuyDate(r){return r?.minHoldDays||r?.maxHoldDays||r?.trailPct}
 function needsCost(r){return r?.stopLossPct||r?.takeProfitPct||r?.trailPct}
 function holdField(rule){
  const controls=Object.entries(dailyOptions).map(([key,[label,min,max]])=>field(label,
    '<input name="'+key+'" type="number" min="'+min+'" max="'+max+'" step="'+(key.endsWith('Days')?'1':'any')+'" placeholder="不限" value="'+esc(rule?.[key]??'')+'">')).join('');
  return '<details class="full advancedDaily" '+(Object.keys(dailyOptions).some(k=>rule?.[k])?'open':'')+'><summary>高级风控与交易条件（可选）</summary>'+
-   '<div class="form">'+controls+'</div><p class="foot">留空关闭。固定止盈、止损按持仓成本计算。最高收盘价曾高于成本后，按该高点计算回撤。任一退出条件触发即清仓。</p>'+
+   '<div class="form">'+controls+'</div><p class="foot">最短持仓内暂停普通调仓，风控退出优先。启动盈利留空时，盈利即启动移动止盈。固定止盈、止损按持仓成本计算。最高收盘价曾高于成本后，按该高点计算回撤。任一退出条件触发即清仓。</p>'+
    '<p class="foot">首次买入日算第 1 日，加减仓不重置。清仓后跳过指定交易日再买入。大盘过滤只限制买入和加仓。收盘判断，回测按下一交易日开盘成交。</p></details>'
 }
 function saveDaily(e,draft={}){
@@ -537,24 +541,70 @@ function ruleForm(seed=null,name=''){
     reduce:group([{metric:'below',days:10}]),exit:group([{metric:'below',days:60},{metric:'drawdown',days:20,value:8}],'any')
   };
   const groups=Object.entries(stages).map(([k,label])=>'<fieldset class="full"><legend>'+label+'</legend><select aria-label="'+label+'组合方式" data-mode="'+k+'">'+opt('all','全部满足（且）',draft[k].mode)+opt('any','任一满足（或）',draft[k].mode)+'</select><div id="conditions-'+k+'"></div><button type="button" data-add="'+k+'">＋ 条件</button></fieldset>').join('');
-  modal('组合策略','<form class="form" id="rule">'+field('新策略名称',input('name',name,'text','maxlength="32" placeholder="例如：趋势突破 A"'))+field('入场目标仓位（总资产 %）',input('weight',draft.weight,'number','min="1" max="100" step="any"'))+field('减仓后仓位上限（总资产 %）',input('reduced',draft.reduced,'number','min=".1" max="99.9" step="any"'))+'<p class="full foot">从趋势突破示例开始，或基于当前组合另存。收盘判断，清仓优先，其次减仓、入场。均未触发时维持股数。</p>'+groups+holdField(draft)+'<button class="primary full">保存组合</button></form>');
+  modal('组合策略','<form class="form" id="rule">'+field('新策略名称',input('name',name,'text','maxlength="32" placeholder="例如：趋势突破 A"'))+field('入场目标仓位（总资产 %）',input('weight',draft.weight,'number','min="1" max="100" step="any"'))+field('减仓后仓位上限（总资产 %）',input('reduced',draft.reduced,'number','min=".1" max="99.9" step="any"'))+'<p class="full foot">从趋势突破示例开始，或基于当前组合另存。减仓可以留空。近N日内含当日，1 代表仅当日。每阶段最多8条，可增加一层子组。收盘判断，清仓优先，其次减仓、入场。均未触发时维持股数。</p>'+groups+holdField(draft)+'<button class="primary full">保存组合</button></form>');
+  const schema=d.metricSchema||Object.fromEntries(Object.entries(metrics).map(([m,title])=>[m,{title,fields:{days:[2,200,20]}}]));
+  const labels={days:'周期',slow:'长周期',signal:'信号周期',width:'标准差倍数',confirm:'连续确认',within:'近N日内'};
+  const leafCount=g=>g.conditions.reduce((n,c)=>n+(c.conditions?leafCount(c):1),0);
   function draw(k){
-    const conditions=draft[k].conditions,box=$('#conditions-'+k);
-    box.innerHTML=conditions.map((c,i)=>'<div class="condition"><label>指标<select data-key="metric">'+Object.keys(metrics).map(m=>opt(m,metrics[m],c.metric)).join('')+'</select></label><label>交易日<input data-key="days" type="number" required min="2" max="200" value="'+Number(c.days)+'"></label>'+(['volume','drawdown','atr_drawdown'].includes(c.metric)?'<label>'+(c.metric==='drawdown'?'回撤 %':'倍数')+'<input data-key="value" type="number" min=".01" max="100" step="any" required value="'+Number(c.value)+'"></label>':'')+(['above','below'].includes(c.metric)?'<label>连续确认<input data-key="confirm" type="number" min="1" max="10" value="'+Number(c.confirm||1)+'"></label>':'')+'<button type="button" data-remove="'+i+'" '+(conditions.length===1?'disabled':'')+' aria-label="删除条件">×</button></div>').join('');
-    [...box.children].forEach((row,i)=>{
-      const c=conditions[i];
-      row.querySelectorAll('[data-key]').forEach(el=>el.oninput=()=>{
-        if(el.dataset.key==='metric'){c.metric=el.value;if(['volume','drawdown','atr_drawdown'].includes(c.metric))c.value=c.metric==='volume'?1.3:c.metric==='atr_drawdown'?3:8;else delete c.value;if(!['above','below'].includes(c.metric))delete c.confirm;draw(k)}
-        else c[el.dataset.key]=el.value;
-      });
-      row.querySelector('button').onclick=()=>{conditions.splice(i,1);draw(k)};
-    });
+    const root=draft[k],box=$('#conditions-'+k);
+    box.replaceChildren();
+    function add(group,child){
+      if(leafCount(root)>=8)return toast('每阶段最多 8 条条件');
+      group.conditions.push(child);draw(k)
+    }
+    function controls(g,host){
+      g.conditions.forEach((c,i)=>{
+        const row=document.createElement('div');
+        row.className=c.conditions?'subGroup':'condition';
+        host.append(row);
+        const remove=()=>{
+          if(g===root&&g.conditions.length===1&&k!=='reduce')return toast('请至少保留一条条件');
+          g.conditions.splice(i,1);
+          if(g!==root&&!g.conditions.length)root.conditions.splice(root.conditions.indexOf(g),1);
+          draw(k)
+        };
+        if(c.conditions){
+          row.innerHTML='<select aria-label="子组逻辑">'+opt('all','组内全部满足',c.mode)+opt('any','组内任一满足',c.mode)+'</select> <button type="button" class="mini">删除组</button>';
+          row.querySelector('select').onchange=e=>c.mode=e.target.value;
+          row.querySelector('button').onclick=remove;
+          controls(c,row);
+          const plus=document.createElement('button');plus.type='button';plus.className='mini';plus.textContent='＋ 组内条件';
+          plus.onclick=()=>add(c,{metric:'above',days:20});row.append(plus);
+          return
+        }
+        const fields=schema[c.metric].fields;
+        const unit=['volume','quiet','atr_drawdown'].includes(c.metric)?'倍数':/^(kdj|rsi|atr)_/.test(c.metric)?'阈值':'阈值 %';
+        row.innerHTML='<label>指标<select data-key="metric">'+Object.entries(schema).map(([m,s])=>opt(m,s.title,c.metric)).join('')+'</select></label>'+
+          Object.entries(fields).map(([p,[min,max,def]])=>'<label title="'+(p==='within'?'含当日，1 表示只看当日':'范围 '+min+' 至 '+max)+'">'+(p==='value'?unit:p==='days'&&fields.slow?'短周期':labels[p])+'<input type="number" required data-key="'+p+'" min="'+min+'" max="'+max+'" step="'+(['width','value'].includes(p)?'any':'1')+'" value="'+Number(c[p]??def)+'"></label>').join('')+
+          '<button type="button" aria-label="删除条件">×</button>';
+        row.querySelector('select').onchange=e=>{
+          const metric=e.target.value;
+          g.conditions[i]={metric,...Object.fromEntries(Object.entries(schema[metric].fields).map(([p,v])=>[p,v[2]]))};draw(k)
+        };
+        row.querySelectorAll('input').forEach(el=>el.oninput=()=>c[el.dataset.key]=el.value);
+        row.querySelector('button').onclick=remove
+      })
+    }
+    controls(root,box);
+    if(!root.conditions.length)box.textContent='不设减仓';
+    if(k==='reduce'){
+      const cap=$('#rule [name=reduced]');cap.disabled=!root.conditions.length;
+      cap.closest('label').hidden=cap.disabled
+    }
+    const plus=document.querySelector('[data-add="'+k+'"]');
+    if(!plus.nextElementSibling){
+      const nested=document.createElement('button');nested.type='button';nested.textContent='＋ 条件组';
+      nested.onclick=()=>add(root,{mode:'any',conditions:[{metric:'above',days:20}]});plus.after(nested)
+    }
   }
   Object.keys(stages).forEach(k=>{
     draw(k);document.querySelector('[data-mode="'+k+'"]').onchange=e=>draft[k].mode=e.target.value;
     document.querySelector('[data-add="'+k+'"]').onclick=()=>{if(draft[k].conditions.length>=8)return toast('每组最多 8 项');draft[k].conditions.push({metric:'volume',days:20,value:1.3});draw(k)};
   });
-  $('#rule').onsubmit=e=>saveDaily(e,{...draft,kind:'combo'});
+  $('#rule').onsubmit=e=>{
+    if(!draft.reduce.conditions.length)draft.reduced=Math.min(+draft.reduced||7,Number(e.target.elements.weight.value)/2);
+    saveDaily(e,{...draft,kind:'combo'})
+  };
 }
 function waveReport(box,r){
  const title=r.rule+' · '+r.step+' 分钟 · '+r.begin+' 至 '+r.end+'（'+r.days+' 日）';
@@ -581,12 +631,13 @@ function waveReport(box,r){
  pick.onchange=()=>focus(pick.value);
  focus(pick.value)
 }
+const expandedReports=new Set();
 function trial(x){
  const host=$('#trial'),stock=reviewStock||x;
  const releaseSnapshot=()=>{replayBatchId=null;if(reviewStock)reviewStock.scanId=null};
  host.innerHTML='<div class="cardhead"><h2>'+esc(stock.name)+' · '+(reviewStock?.scanId?'选股回测':'策略对比')+'</h2>'+(lastBatch&&!reviewStock?'<button id="backBatch" class="mini">返回批量结果</button>':'')+'<div class="compactActions"><select id="range" aria-label="日线回测周期">'+periodOptions(days)+'</select><button id="run" class="primary">重新回测全部</button></div></div>'+
    '<div id="trialWave"></div><section id="minuteOutput" hidden><div class="row"><b id="minuteTitle"></b><button class="mini" id="backDaily">返回日线对比</button></div><div id="minuteBody" role="status"></div></section><div id="dailyOutput"><div id="compareStatus"  role="status"></div><div id="comparison" class="scroll"></div>'+
-   '<section id="trialActions" hidden><div class="trialBar"><h3 id="trialName"></h3><div class="compactActions"><button class="mini" id="trialRule" aria-haspopup="dialog">策略规则</button><button class="mini" id="trialFees" aria-haspopup="dialog">费用明细</button><button class="mini" id="bindTrial" hidden>应用策略</button></div></div><div id="trialMeta"></div></section><div id="output"></div></div>';
+   '<section id="trialActions" hidden><div class="trialBar"><h3 id="trialName"></h3><div class="compactActions"><button class="mini" id="starTrial" title="收藏策略"></button><button class="mini" id="trialRule" aria-haspopup="dialog">策略规则</button><button class="mini" id="trialFees" aria-haspopup="dialog">费用明细</button><button class="mini" id="bindTrial" hidden>应用策略</button></div></div><div id="trialMeta"></div></section><div id="output"></div></div>';
  const waveBox=$('#trialWave'),panel=$('#minuteOutput'),body=$('#minuteBody'),daily=$('#dailyOutput');
  let serial=0;
  function showDaily(){
@@ -654,7 +705,7 @@ function trial(x){
      if(!host.isConnected){await load();return}
      x.rule=name;d.account.stocks[symbol].rule=name;if(x.qty&&overview?.holdingInsight)resetInsight();
      const latest=await api('dashboard');resetResearchViews();d=latest;
-     if(host.isConnected){renderWave();table.querySelectorAll('[data-label]').forEach(el=>el.textContent=el.dataset.label===name?'已绑定':'')}
+     if(host.isConnected){renderWave();table.querySelectorAll('[data-label]').forEach(el=>el.textContent=el.dataset.label===name?'已绑定':'');table.refreshFilter?.()}
      toast('已绑定 '+name)
    }catch(e){toast(e.message)}finally{binding=false;syncBinding()}
  }
@@ -705,7 +756,7 @@ function trial(x){
      const value=r=>r.reason?null:key==='holdout'?holdoutValue(r):r.trades.length?r.total:null;
      const order=reports.map((r,i)=>({row:allRows[i],v:value(r)}));
      order.sort((a,b)=>a.v==null||b.v==null?Number(a.v==null)-Number(b.v==null):(descending?-1:1)*(a.v-b.v));
-     body.append(...order.map(x=>x.row))
+     body.append(...order.map(x=>x.row));filterRows(true)
    };
    const rows=table.querySelectorAll('[data-report]');
    function select(report){
@@ -721,6 +772,9 @@ function trial(x){
      syncBinding();
      $('#trialName').textContent=report.rule;
      $('#trialName').title=report.rule;
+     const star=$('#starTrial');star.hidden=!!data.batchRules||!!reviewStock;
+     star.textContent=favorites().has(report.rule)?'★':'☆';
+     star.onclick=()=>{flipFavorite(report.rule);star.textContent=favorites().has(report.rule)?'★':'☆';table.refreshFilter?.()};
      $('#trialMeta').innerHTML='<span>'+esc(report.begin)+' 至 '+esc(report.end)+'</span>'+
        (report.buy_hold==null?'':'<span title="首日开盘至末日收盘的股价涨跌，未扣费">买入持有 <b class="'+tint(report.buy_hold)+'">'+pct(report.buy_hold)+'</b></span>')+
        '<span>沪深300 '+pct(report.benchmark)+'</span>';
@@ -736,8 +790,38 @@ function trial(x){
      output()
    }
    for(const row of rows)row.onclick=()=>select(reports[row.dataset.report]);
-   const preferred=available.find(r=>r.rule===testRule);
-   select(preferred||available[0]);
+   let expanded=expandedReports.has(testStock),pageNo=0;
+   const nav=document.createElement('span');
+   nav.className='compareNav';
+   if(!data.batchRules&&!reviewStock)status.prepend(nav);
+   function filterRows(reset=false){
+     if(reset)pageNo=0;
+     const fav=favorites(),bound=data.boundRule||x?.rule;
+     const pinned=r=>r.rule===bound||fav.has(r.rule);
+     const limited=!data.batchRules&&!reviewStock&&reports.some(pinned);
+     const ordered=[...body.rows].filter(row=>!limited||expanded||pinned(reports[row.reportIndex]));
+     const pages=Math.ceil(ordered.length/20);
+     const visible=new Set(ordered.slice(20*pageNo,20*pageNo+20));
+     for(const row of allRows)row.hidden=!visible.has(row);
+     table.scrollTop=0;
+     nav.innerHTML=(limited?'<button class="text-action" id="toggleReports">'+(expanded?'仅绑定与收藏':'全部策略（'+reports.length+'）')+'</button>':'')+
+       (pages>1?'<button class="text-action" data-prev '+(pageNo?'':'disabled')+'>上页</button> '+(pageNo+1)+'/'+pages+' <button class="text-action" data-next '+(pageNo+1<pages?'':'disabled')+'>下页</button>':'');
+     const toggle=nav.querySelector('#toggleReports');
+     if(toggle)toggle.onclick=()=>{expanded=!expanded;if(expanded)expandedReports.add(testStock);else expandedReports.delete(testStock);filterRows(true)};
+     if(!nav.isConnected&&pages>1)status.prepend(nav);
+     if(pages>1){
+       nav.querySelector('[data-prev]').onclick=()=>{pageNo--;filterRows()};
+       nav.querySelector('[data-next]').onclick=()=>{pageNo++;filterRows()}
+     }
+     const first=ordered.find(row=>visible.has(row)&&row.hasAttribute('data-report'));
+     if(first&&(!result||![...visible].some(row=>row.classList.contains('current'))))select(reports[first.reportIndex]);
+     if(!first){actions.hidden=true;out.replaceChildren();result=null;allRows.forEach(row=>row.classList.remove('current'))}
+   }
+   allRows.forEach((row,i)=>row.reportIndex=i);
+   table.refreshFilter=()=>filterRows(true);
+   const preferred=available.find(r=>r.rule===(data.boundRule||testRule))||available.find(r=>r.rule===x?.rule);
+   if((expanded||!nav.isConnected)&&preferred)pageNo=Math.floor(reports.indexOf(preferred)/20);
+   select(preferred||available[0]);filterRows();
  }
  async function calculate(force=false){
    run.disabled=range.disabled=true;result=null;
@@ -954,8 +1038,8 @@ async function settings(focusModel=false){
   dailyCachePanel($('#dailyCache'));
   dataSettings.insertAdjacentHTML('beforeend','<section class="card"><h2>数据初始化</h2><p>可清空持仓与自选，或删除未使用的个股行情及财报缓存。</p><button id="initialize">选择清理范围</button></section>');
   feeSettings(host);
-  host.insertAdjacentHTML('afterbegin','<section class="card section strategySettings"><h2>策略管理</h2><div class="tools"><select id="ruleBase">'+ruleOptions(testRule)+'</select> <button id="copyRule" title="另存新策略，保留原策略和绑定">以此为模板</button> <button id="aiStrategy">自然语言生成策略</button></div><p id="ruleDesc"></p></section>');
-  $('#ruleBase').onchange=()=>{const name=$('#ruleBase').value,rule=d.account.rules[name]||waveRules()[name];$('#ruleDesc').innerHTML=describeRule(rule);$('#copyRule').hidden=false};
+  host.insertAdjacentHTML('afterbegin','<section class="card section strategySettings"><h2>策略管理</h2><div class="tools"><select id="ruleBase">'+ruleOptions(testRule)+'</select> <button id="starRule"></button><button id="copyRule" title="另存新策略，保留原策略和绑定">以此为模板</button> <button id="aiStrategy">自然语言生成策略</button></div><p id="ruleDesc"></p></section>');
+  $('#ruleBase').onchange=()=>{const name=$('#ruleBase').value,rule=d.account.rules[name]||waveRules()[name];const tip=d.builtins?.includes(name)&&summaries[name];$('#ruleDesc').innerHTML=(tip?esc(tip)+'<br>':'')+describeRule(rule);$('#starRule').textContent=favorites().has(name)?'★ 已收藏':'☆ 收藏';$('#copyRule').hidden=false};
   $('#aiStrategy').onclick=async event=>{
     const button=event.currentTarget;
     button.disabled=true;
@@ -966,6 +1050,7 @@ async function settings(focusModel=false){
       else modelRequired('自然语言生成策略')
     }catch(err){toast(err.message)}finally{button.disabled=false}
   };
+  $('#starRule').onclick=()=>{const el=$('#ruleBase'),n=el.value;flipFavorite(n);el.innerHTML=ruleOptions(n);el.onchange()};
   $('#ruleBase').onchange();$('#copyRule').onclick=()=>{testRule=$('#ruleBase').value;ruleForm(d.account.rules[testRule]||waveRules()[testRule])};
   $('#newrule').onclick=()=>{testRule='';ruleForm()};
   $('#initialize').onclick=()=>{
@@ -1031,8 +1116,34 @@ function reviewStrategyDraft(draft,source){
 }
 
 function waveRules(){return d.account.intraday||{}}
+const families={
+ '趋势跟踪':['均线趋势','趋势确认（两日）','均线多头排列','MACD趋势共振'],
+ '突破交易':['趋势突破 A','放量突破 B','低波动箱体突破','海龟日线简化版'],
+ '回踩交易':['趋势回踩企稳','缩量回踩放量企稳'],
+ '震荡反弹':['RSI超跌反弹','布林带回归'],
+ '动量策略':['相对强势动量'],'波动管理':['波动适应（ATR）']
+};
+const summaries={
+ '均线趋势':'双均线判断方向，随价格位置调整仓位','趋势确认（两日）':'连续两日确认，过滤短暂穿越',
+ '均线多头排列':'观察多条短中期均线同步向上排列','MACD趋势共振':'在长期均线上方寻找快线上穿慢线',
+ '趋势突破 A':'顺势跟踪收盘新高','放量突破 B':'要求收盘新高同时放量','低波动箱体突破':'关注窄幅整理后放量突破',
+ '海龟日线简化版':'跟踪高低价通道突破，固定目标仓位','趋势回踩企稳':'上升趋势中观察价格重回均线',
+ '缩量回踩放量企稳':'近期出现缩量，重新站上均线时放量','RSI超跌反弹':'观察超卖后回升，限制持仓天数',
+ '布林带回归':'观察跌破下轨后向中轨回归','相对强势动量':'比较个股和沪深300的同期涨幅','波动适应（ATR）':'按真实波幅调整回撤退出距离'
+};
+function favorites(){
+ try{const a=JSON.parse(localStorage.getItem('dailyFavorites'));return new Set(Array.isArray(a)?a:[])}catch{return new Set()}
+}
+function flipFavorite(name){
+ const fav=favorites();if(fav.has(name))fav.delete(name);else fav.add(name);
+ try{localStorage.setItem('dailyFavorites',JSON.stringify([...fav]))}catch{toast('当前环境无法保存收藏')}
+}
 function ruleOptions(selectedRule){
- return Object.keys(d.account.rules).map(n=>opt(n,n,selectedRule)).join('')+
+ const names=Object.keys(d.account.rules),built=new Set(d.builtins||Object.values(families).flat()),fav=favorites();
+ const groups=Object.entries(families).map(([label,a])=>[label,a.filter(n=>built.has(n)&&names.includes(n))]);
+ const assigned=new Set(groups.flatMap(g=>g[1]));
+ groups.push(['自定义策略',names.filter(n=>!assigned.has(n))]);
+ return groups.filter(g=>g[1].length).map(([label,a])=>'<optgroup label="'+(label==='自定义策略'?'': '内置 · ')+label+'">'+a.map(n=>opt(n,(fav.has(n)?'★ ':'')+n,selectedRule)).join('')+'</optgroup>').join('')+
   Object.keys(waveRules()).map(n=>opt(n,n+' · 盘中',selectedRule)).join('')
 }
 function waveDescription(r){
@@ -1058,6 +1169,6 @@ function wavePlan(stock,action,r){
  if(info?.width!=null)values.push(['基准波幅',money(info.width)]);
  if(info?.age!=null)values.push(['持仓天数',info.age+' / '+r.maxDays]);
  if(action?.n)values.push(['计划变动',(action.n>0?'+':'')+action.n+' 股']);
- return '<section class="plan" id="closingPlan"><div class="row"><h3>'+esc(stock.rule)+'</h3><div class="planHeaderActions"><span class="tag">'+esc(info?.action||'等待行情')+'</span><details class="closingRule financialHelp"><summary aria-label="波幅规则">?</summary><div>'+waveDescription(r)+'</div></details></div></div>'+
+ return '<section class="plan" id="closingPlan"><div class="row"><h3>'+esc(stock.rule)+'</h3><div class="planHeaderActions"><span id="quoteAction" class="tag">'+esc(info?.action||'等待行情')+'</span><details class="closingRule financialHelp"><summary aria-label="波幅规则">?</summary><div>'+waveDescription(r)+'</div></details></div></div>'+
  '<p>'+esc(info?.reason||'尚无有效监测结果，请核对行情时间。')+'</p><div class="kv waveValues">'+values.map(([k,v])=>'<div><small>'+esc(k)+'</small>'+esc(v)+'</div>').join('')+'</div><small>分钟采样 · 仅提示，未模拟成交 · 不参与日线回测</small></section>'
 }

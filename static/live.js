@@ -30,15 +30,38 @@ async function firstPrices(symbols,active){
 }
 const quoteModes=new Map(),quoteMessages=new Map();
 function paintQuoteAction(symbol){
- const badge=document.getElementById('quoteAction');
- if(!badge||badge.dataset.symbol!==symbol)return;
- const action=latestActions.get(symbol);
- const temporary=!!action?.temporary;
- const text=!action?'':action.paused?'预估暂停':(temporary?'盘中预估 · ':'收盘动作 · ')+action.action;
- const reason=action?.paused?action.reason||'未取得有效行情':'';
- if(badge.title!==reason)badge.title=reason;
- if(badge.textContent!==text)badge.textContent=text;
- if(badge.classList.contains('temporary')!==temporary)badge.classList.toggle('temporary',temporary)
+ const panel=document.getElementById('stockMetrics');
+ if(panel?.dataset.symbol!==symbol||typeof closingPlan!=='function')return;
+ const stock=d.items.find(x=>x.symbol===symbol);
+ let plan=document.getElementById('closingPlan');
+ if(!stock||!plan)return;
+ const action=latestActions.get(symbol),html=closingPlan(stock,action);
+ if(plan.rendered!==html){
+   const help=plan.querySelector('details'),scroll=help?.querySelector('div')?.scrollTop||0;
+   const focus=help?.contains(document.activeElement)?document.activeElement.tagName:null;
+   if(plan.rendered!==undefined){
+     plan.outerHTML=html;
+     plan=document.getElementById('closingPlan');
+     const updated=plan.querySelector('details');
+     if(updated&&help?.open){
+       updated.open=true;updated.querySelector('div').scrollTop=scroll
+     }
+     if(updated&&focus)updated.querySelector(focus==='SUMMARY'?'summary':'div')?.focus({preventScroll:true})
+   }
+   plan.rendered=html
+ }
+ const time=plan.querySelector('time');
+ if(time){
+   const status=document.getElementById('liveStatus').textContent;
+   const stamp=action?.at?.slice(0,19).replace('T',' ');
+   time.hidden=!!time.textContent&&status.includes(action?.temporary&&stamp?stamp:time.textContent)
+ }
+ const cap=plan.querySelector('.planChange'),current=panel.querySelector('#currentWeight');
+ if(cap&&current){
+   let before=cap.querySelector('.fromWeight');
+   if(!before){before=document.createElement('span');before.className='fromWeight';cap.prepend(before)}
+   before.textContent=current.textContent==='—'?'':'当前 '+current.textContent+' →'
+ }
 }
 function quoteDelay(path,body){
  if(typeof viewReads==='undefined')return 15000;
@@ -104,6 +127,8 @@ function paintStockMetrics(totals,loading){
  const age=stock.buyDate&&stock.buyDate===day?1:start<0?null:prior.length-start+1;
  put('holdingAge',age?age+' 天':'—',!stock.buyDate?'未填写本轮首次买入日':age?'从 '+stock.buyDate+' 起按个股交易日计算，买入日计第 1 天':'日线未覆盖本轮首次买入日');
  put('currentWeight',ready&&!loading&&totals.total>0?money(100*stock.qty*quote.price/totals.total)+'%':'—','当前持仓市值占账户总资产的比例');
+ const from=document.querySelector('#closingPlan .fromWeight');
+ if(from)from.textContent=loading||!ready||totals.total<=0?'':'当前 '+panel.querySelector('#currentWeight').textContent+' →';
  const basis=stock.qty*cost;
  if(!ready||!basis){
   put('stockProfit','—',cost?'等待报价':'未填写持仓成本');return
@@ -152,13 +177,19 @@ function rememberQuote(q,paint=true){
  }
  if(!q||!q.symbol||!Number.isFinite(q.price)||q.price<=0||!Number.isFinite(q.pct)||!q.at)return false;
  const old=latestQuotes.get(q.symbol);if(old&&q.at<old.at)return false;
- latestQuotes.set(q.symbol,{symbol:q.symbol,price:q.price,pct:q.pct,at:q.at,confirmed:!!q.confirmed});pendingPrices.delete(q.symbol);if(paint)paintPortfolio();return true
+ latestQuotes.set(q.symbol,{symbol:q.symbol,price:q.price,pct:q.pct,at:q.at,details:q.details||(old?.at===q.at?old.details:null),confirmed:!!q.confirmed});pendingPrices.delete(q.symbol);if(paint)paintPortfolio();return true
+}
+function paintFacts(q){
+ const host=document.getElementById('quoteFacts');if(!host)return;
+ const t=q?.details||{},fmt=(v,u='')=>Number.isFinite(v)?v.toFixed(2)+u:'—';
+ const values=[fmt(t.turnover,'%'),fmt(t.ratio),t.amount>=10000?fmt(t.amount/10000,'亿'):fmt(t.amount,'万'),fmt(t.amplitude,'%')];
+ host.querySelectorAll('b').forEach((el,i)=>el.textContent=values[i])
 }
 function paintListQuote(symbol){
  const stock=d.items?.find(x=>x.symbol===symbol);
  const q=stock?displayQuote(stock):latestQuotes.get(symbol),row=document.querySelector('[data-s="'+symbol+'"]');if(!q||!row)return;
  if(typeof selected!=='undefined'&&symbol===selected&&$('#livePrice')){
-  $('#livePrice').textContent=q.price.toFixed(2);$('#liveChange').textContent=pct(q.pct);$('#liveChange').className=tint(q.pct)
+  paintFacts(q);$('#livePrice').textContent=q.price.toFixed(2);$('#liveChange').textContent=pct(q.pct);$('#liveChange').className=tint(q.pct)
  }
  row.cells[3].textContent=q.price.toFixed(2);row.cells[3].className=tint(q.pct);row.cells[4].textContent=pct(q.pct);row.cells[4].className=tint(q.pct);row.title=!q.at?'收盘 '+q.date:(q.cached?q.reason+' · ':'行情 ')+q.at.slice(0,19).replace('T',' ')
 }
@@ -330,8 +361,8 @@ function intradayChart(canvas,data){
   for(let i=0;i<=4;i++){const price=low+i*(high-low)/4,py=y(price);line(50,py,w-55,py,'#e3ebe7');ctx.fillStyle='#63746f';ctx.fillText(price.toFixed(2),1,py+4,47);ctx.fillText(((price/data.previous-1)*100).toFixed(2)+'%',w-53,py+4)}
   ctx.setLineDash([3,3]);line(50,y(data.previous),w-55,y(data.previous),'#93a8a0');ctx.setLineDash([]);
   ctx.beginPath();ctx.strokeStyle='#2e7769';points.forEach((p,i)=>i?ctx.lineTo(x(p.time),y(p.price)):ctx.moveTo(x(p.time),y(p.price)));ctx.stroke();
-  if(data.levels){
-   drawLevels(ctx,data.levels,y,52,w-58);
+  if(data.levels)drawLevels(ctx,data.levels,y,52,w-58);
+  if(canvas==='intradayCanvas'&&points.some(p=>p.vwap)){
    ctx.strokeStyle='#b49149';ctx.beginPath();let first=true;
    for(const p of points)if(p.vwap){if(first)ctx.moveTo(x(p.time),y(p.vwap));else ctx.lineTo(x(p.time),y(p.vwap));first=false}
    ctx.stroke()
@@ -341,7 +372,7 @@ function intradayChart(canvas,data){
   for(const [time,label] of [['09:30','09:30'],['11:30','11:30 / 13:00'],['15:00','15:00']]){ctx.fillStyle='#63746f';ctx.fillText(label,Math.max(50,x(time)-25),h-7)}
   if(data.marker){const p=points.at(-1);ctx.fillStyle=data.marker.temporary?'#a56713':'#12675b';ctx.fillText(data.marker.label,Math.min(w-78,x(p.time)-10),y(p.price)-9)}
   const p=points[hover<0?points.length-1:hover];
-  document.getElementById('intradayLegend').textContent=data.date+' '+p.time+' · '+p.price.toFixed(2)+(canvas==='idxMinuteCanvas'?' 点 · ':' 元 · ')+pct((p.price/data.previous-1)*100)+' · 本分钟成交 '+quantity(p.volume)+' 股';
+  document.getElementById('intradayLegend').textContent=data.date+' '+p.time+' · '+p.price.toFixed(2)+(canvas==='idxMinuteCanvas'?' 点 · ':' 元 · ')+pct((p.price/data.previous-1)*100)+(canvas==='intradayCanvas'&&p.vwap?' · 均价 '+p.vwap.toFixed(2):'')+' · 本分钟成交 '+quantity(p.volume)+' 股';
   if(hover>=0){ctx.setLineDash([3,3]);line(x(p.time),15,x(p.time),h-25,'#78968d');ctx.setLineDash([])}
  }
  c.onpointermove=e=>{if(!points.length)return;const target=(e.offsetX-52)/(c.clientWidth-110)*240;hover=points.reduce((best,p,i)=>Math.abs(offset(p.time)-target)<Math.abs(offset(points[best].time)-target)?i:best,0);draw()};
@@ -350,7 +381,8 @@ function intradayChart(canvas,data){
 function attachLive(stock){
  stopLive();
  const c=$('#stockChart'),daily=c.parentNode,intraday=$('#intradayPanel'),status=$('#liveStatus'),signal=$('#liveSignal'),button=$('#refreshLive');
- let data=null,timer,disposed=false,busy=false,mode='daily',planHTML='',fetchFailed=false;
+ paintFacts(displayQuote(stock));
+ let data=null,timer,disposed=false,busy=false,mode='daily',fetchFailed=false;
  function active(){return !disposed&&c.isConnected&&page==='stocks'&&!replayOpen}
  function draw(){
   if(!active())return;
@@ -387,33 +419,18 @@ function attachLive(stock){
    status.title='交易时段约每 15 秒更新';
    signal.textContent=next.signal_message;
    if(typeof applyClosingAction==='function')applyClosingAction(stock,next.closing,next.history);
-   if(typeof closingPlan==='function'){
-    const action=next.stale?null:next.current_action;
-    const plan=$('#closingPlan'),html=closingPlan(stock,action?{...action,at:action.at||next.at}:null);
-    if(plan&&planHTML!==html){
-     const help=plan.querySelector('details'),scroll=help?.querySelector('div')?.scrollTop||0;
-     const focus=help?.contains(document.activeElement)?document.activeElement.tagName:null;
-     plan.outerHTML=html;planHTML=html;
-     const updated=$('#closingPlan details');
-     if(updated&&help?.open){
-      updated.open=true;
-      updated.querySelector('div').scrollTop=scroll
-     }
-     if(updated&&focus)updated.querySelector(focus==='SUMMARY'?'summary':'div')?.focus({preventScroll:true})
-    }
-   }
    if($('#previewStatus'))$('#previewStatus').textContent=next.signal_message;
    if(known&&next.at<known.at)status.textContent+=' · 报价 '+known.at.slice(11,19)+'，日K待同步';
    if(next.fetch_message)status.textContent+=' · '+next.fetch_message;
    quoteMessages.set(stock.symbol,{status:status.textContent,signal:signal.textContent,at:next.at});
    if(rememberQuote(next))paintListQuote(stock.symbol);
    const shown=displayQuote(stock);
-   $('#livePrice').textContent=shown.price.toFixed(2);$('#liveChange').textContent=pct(shown.pct);$('#liveChange').className=tint(shown.pct);
+   paintFacts(shown);$('#livePrice').textContent=shown.price.toFixed(2);$('#liveChange').textContent=pct(shown.pct);$('#liveChange').className=tint(shown.pct);
    paintPortfolio();
    rememberAction(next);
    signal.title='列表与图上使用相同的当前动作，盘中标为盘中预估；历史模拟成交仅在策略回测页显示。';
    draw();
-  }catch(e){if(active()){fetchFailed=true;button.hidden=false;quoteMessages.delete(stock.symbol);status.textContent=e.message+' · 动态行情未更新';signal.textContent='新行情获取失败，当前动作预估暂停。';rememberAction({symbol:stock.symbol,at:latestActions.get(stock.symbol)?.at||'',action_failed:true,fetch_message:e.message});if(typeof closingPlan==='function'&&$('#closingPlan')){planHTML=closingPlan(stock);$('#closingPlan').outerHTML=planHTML}if(data){data={...data,marker:null};draw()}}}
+  }catch(e){if(active()){fetchFailed=true;button.hidden=false;quoteMessages.delete(stock.symbol);status.textContent=e.message+' · 动态行情未更新';signal.textContent='新行情获取失败，当前动作预估暂停。';rememberAction({symbol:stock.symbol,at:latestActions.get(stock.symbol)?.at||'',action_failed:true,fetch_message:e.message});if(data){data={...data,marker:null};draw()}}}
   finally{busy=false;if(active()){button.disabled=false;schedule()}}
  }
  function visibility(){if(active()&&refresh.due())load()}

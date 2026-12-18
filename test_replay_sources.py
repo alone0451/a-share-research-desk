@@ -38,5 +38,5 @@ class ReplaySources(FixtureCase):
             with self.assertRaisesRegex(ValueError,'上市时间不足.*'+rows[0]['date']):
                 server.dispatch('/api/compare',args)
         with patch.object(server,'bars',return_value=rows[-78:]),patch.object(server,'prior_page',side_effect=TimeoutError):
-            with self.assertRaisesRegex(ValueError,'策略预热不足.*18 根.*还差 12 根。.*\\n腾讯请求超时'):
+            with self.assertRaisesRegex(ValueError,'策略预热不足.*18 根.*还差 3 根。.*\\n腾讯请求超时'):
                 server.dispatch('/api/compare',dict(symbol=symbol,days=60))

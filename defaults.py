@@ -1,7 +1,7 @@
 """Public first-run defaults. Never copy an existing user's runtime data."""
 import json
 from pathlib import Path
-from combinations import pullback_rule, research_rules
+from combinations import pullback_rule, research_rules, new_rules
 
 
 def default_account():
@@ -16,7 +16,7 @@ def default_account():
     return dict(capital=100000,stocks={},rules={
         '均线趋势':dict(fast=10,slow=30,weight=15,stop=6),
         '趋势突破 A':breakout(), '放量突破 B':breakout(True),
-        '趋势回踩企稳':pullback_rule(),**research_rules()})
+        '趋势回踩企稳':pullback_rule(),**research_rules(),**new_rules()})
 
 
 def initialize_data(directory):

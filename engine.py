@@ -7,7 +7,8 @@ import json
 import math
 from pathlib import Path
 from statistics import fmean
-from defaults import initialize_data
+from defaults import initialize_data, default_account
+from combinations import Series, SCHEMA, relative, leaves, EXTRA
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / 'data'
@@ -33,7 +34,7 @@ def read(name, *, for_update=False):
         if intraday.ENABLED and intraday.NAME not in value['rules']:
             value.setdefault('intraday',{}).setdefault(intraday.NAME,dict(intraday.DEFAULT))
         value['rules'].setdefault('趋势回踩企稳', pullback_rule())
-        for name,rule in research_rules().items():value['rules'].setdefault(name,rule)
+        for name,rule in default_account()['rules'].items():value['rules'].setdefault(name,rule)
     return value
 
 
@@ -51,6 +52,11 @@ def change(prices, days):
 def condition_reason(c):
     days=c['days']
     metric=c['metric']
+    if c.get('within',1)>1:
+        return f"近{c['within']}日内曾"+condition_reason({k:v for k,v in c.items() if k!='within'})
+    if metric in EXTRA:
+        params=' / '.join(str(c[k]) for k in ('days','slow','signal','width') if k in c)
+        return EXTRA[metric]+str(c.get('value',''))+'（'+params+'）'
     value=c.get('value')
     confirm=c.get('confirm',1)
     if metric in ('above','below'):
@@ -67,12 +73,21 @@ def condition_reason(c):
     }[metric]
 
 
-def signal(rows, rule, *, explain=False):
+def signal(rows, rule, *, explain=False,series=None,pos=None):
     if rule.get('kind') == 'combo':
-        sig=evaluate(rows, rule)
+        series=series or Series(rows)
+        if pos is None:pos=len(rows)-1
+        try:sig=evaluate(rows,rule,series,pos)
+        except ValueError as e:
+            if not explain:raise
+            return dict(stage='unknown',fraction=None,reason=str(e))
         if explain and sig and sig['stage']!='hold':
-            conditions=rule[sig['stage']]['conditions']
-            met=[condition_reason(c) for c in conditions if matches(rows,c)]
+            conditions=leaves(rule[sig['stage']])
+            met=[]
+            for c in conditions:
+                try:
+                    if series.met(c,pos):met.append(condition_reason(c))
+                except ValueError:continue
             sig['reason']='，且'.join(met[:2]) if len(met)<=2 else f'{met[0]}等{len(met)}项条件已满足'
         return sig
     closes = [r['close'] for r in rows[-rule['slow']:]]
@@ -117,7 +132,7 @@ def market_flags(index,days):
     return flags
 
 
-def daily_decision(rows,rule,qty,cost,held,high,cooldown,market,*,explain=False):
+def daily_decision(rows,rule,qty,cost,held,high,cooldown,market,*,explain=False,series=None,pos=None):
     price=rows[-1]['close']
     def exit_signal(reason):
         return dict(stage='exit',fraction=0,reason=reason,risk=True)
@@ -131,15 +146,18 @@ def daily_decision(rows,rule,qty,cost,held,high,cooldown,market,*,explain=False)
             if profit and price>=cost*(1+profit/100)-1e-9:
                 return exit_signal(f'较成本 {cost:.2f} 元盈利达到 {profit:g}%，触发固定止盈')
             trail=rule.get('trailPct')
-            if trail and high and high>cost and price<=high*(1-trail/100)+1e-9:
+            if trail and high and high>cost and high+1e-9>=cost*(1+rule.get('trailStartPct',0)/100) and price<=high*(1-trail/100)+1e-9:
                 return exit_signal(f'从持仓最高收盘 {high:.2f} 元回落达到 {trail:g}%，触发盈利回撤退出')
         elif any(rule.get(k) for k in ('stopLossPct','takeProfitPct','trailPct')):
             missing='请核对持仓成本'
         timed=timed_exit(rule,held or 0)
         if timed:return timed
-        if (rule.get('maxHoldDays') and held is None) or (rule.get('trailPct') and high is None):
+        if ((rule.get('maxHoldDays') or rule.get('minHoldDays')) and held is None) or (rule.get('trailPct') and high is None):
             missing='请补录或核对本轮首次买入日及对应日线'
-    sig=signal(rows,rule,explain=explain)
+    if qty and rule.get('minHoldDays') and (held or 0)<rule['minHoldDays']:
+        if missing:return dict(stage='unknown',fraction=None,reason=missing)
+        return dict(stage='hold',fraction=None,blocked=True,reason='最短持仓期内，保留风控退出')
+    sig=signal(rows,rule,explain=explain,series=series,pos=pos)
     if sig and (sig.get('stage')=='reduce' or sig.get('fraction')==0):return sig
     if missing:return dict(stage='unknown',fraction=None,reason=missing)
     if not qty and cooldown:
@@ -175,7 +193,11 @@ def holding_signal(rows,rule,holding,index=None):
         history=index if index is not None else confirmed_bars('sh000300')
         recent=[b for b in history if b['date']<=day][-rule['marketDays']:]
         market=market_flags(recent,rule['marketDays']).get(day)
-    sig=daily_decision(rows,rule,holding['qty'],holding.get('cost'),days,high,cooldown,market,explain=True)
+    series=None
+    if relative(rule):
+        idx=index if index is not None else confirmed_bars('sh000300')
+        series=Series(rows,{b['date']:b['close'] for b in idx})
+    sig=daily_decision(rows,rule,holding['qty'],holding.get('cost'),days,high,cooldown,market,explain=True,series=series)
     if sig and days:sig['heldDays']=days
     return sig
 
@@ -259,7 +281,7 @@ def order(sig, price, qty, cash, capital, lot=100, rates=None):
     return min((target - qty) // lot, int((available+1e-9) / lot)) * lot
 
 
-def replay(rows, rule, capital, lot=100, *, warmup=None, market=None, rates=None):
+def replay(rows, rule, capital, lot=100, *, warmup=None, market=None, rates=None, series=None):
     rates=rates or DEFAULT_FEES
     costs=dict(commission=0.,stamp=0.,transfer=0.,fee=0.,slippage=0.)
     cash, qty, basis, pending = capital, 0, 0, None
@@ -273,11 +295,15 @@ def replay(rows, rule, capital, lot=100, *, warmup=None, market=None, rates=None
     # A funded account starts on the first official open. Earlier closes
     # seed indicators and the pending order only, never equity or positions.
     prefix=[] if warmup is None else warmup[-window:]
+    history=prefix+rows
+    if series is None:
+        idx=confirmed_bars('sh000300') if relative(rule) else []
+        series=Series(history,{b['date']:b['close'] for b in idx})
+    offset=len(series.rows)-len(history)
     if warmup is not None:
         if len(prefix)<window or prefix[-1]['date']>=rows[0]['date']:
             raise ValueError('区间前预热日线不足或日期重叠')
-        pending=daily_decision(prefix,rule,0,0,0,0,0,market.get(prefix[-1]['date']))
-    history=prefix+rows
+        pending=daily_decision(prefix,rule,0,0,0,0,0,market.get(prefix[-1]['date']),series=series,pos=offset+len(prefix)-1)
     for i, row in enumerate(rows):
         pos=len(prefix)+i
         if pending is not None:
@@ -307,7 +333,7 @@ def replay(rows, rule, capital, lot=100, *, warmup=None, market=None, rates=None
         held=held+1 if qty else 0
         previous=pending
         if qty:high=max(high,row['close'])
-        pending=daily_decision(history[max(0,pos-window+1):pos+1],rule,qty,basis,held,high,cooldown,market.get(row['date']))
+        pending=daily_decision(history[max(0,pos-window+1):pos+1],rule,qty,basis,held,high,cooldown,market.get(row['date']),series=series,pos=offset+pos)
         if cooldown:cooldown-=1
     gross=100*((equity+costs['fee']+costs['slippage'])/capital-1)
     return dict(gross=round(gross,2),fees=round(costs['fee'],2),slippage=round(costs['slippage'],2),
@@ -347,7 +373,10 @@ def dashboard():
         rule=acct['rules'].get(p['rule'])
         summary=position_summary(s,p,rows,acct,cash)
         market=market_flags(history.get('sh000300',[]),rule.get('marketDays')) if rule else {}
-        trades = replay(rows,rule,acct['capital'],200 if s.startswith('sh688') else 100,market=market,rates=acct.get('feeRates'))['trades'] if rule else []
+        try:trades = replay(rows,rule,acct['capital'],200 if s.startswith('sh688') else 100,market=market,rates=acct.get('feeRates'))['trades'] if rule else []
+        except ValueError:
+            if not relative(rule):raise
+            trades=[]
         items.append(dict({**cat[s],**p,**summary},trades=trades,history=rows,fund=funds.get(s)))
     idx=history.get('sh000300',[]); end=min((rows[-1]['date'] for rows in history.values() if rows),default='暂无行情')
     idxp=[r['close'] for r in idx if r['date']<=end]; groups={}
@@ -365,4 +394,4 @@ def dashboard():
     for s in ['sh000300','sh000001']:
         rows=history[s];prices=[r['close'] for r in rows]
         indices.append(dict(symbol=s,history=rows,name=cat[s]['name'],price=prices[-1] if prices else None,day=change(prices,1),week=change(prices,5),date=rows[-1]['date'] if rows else '暂无行情',series=prices[-60:]))
-    return dict(feeDefaults=DEFAULT_FEES,account=acct,catalog=cat,items=items,market=read('market.json'),cash=cash,mv=mv,indices=indices,sectors=sorted(sectors,key=lambda x:-x['rel']),sectorDate=end)
+    return dict(metricSchema=SCHEMA,builtins=[n for n,r in default_account()['rules'].items() if acct['rules'].get(n)==r],feeDefaults=DEFAULT_FEES,account=acct,catalog=cat,items=items,market=read('market.json'),cash=cash,mv=mv,indices=indices,sectors=sorted(sectors,key=lambda x:-x['rel']),sectorDate=end)
